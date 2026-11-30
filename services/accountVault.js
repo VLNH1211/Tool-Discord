@@ -1,41 +1,45 @@
-const fs = require('fs');
-const path = require('path');
 const { v4: uuidv4 } = require('uuid');
 
-const ACCOUNTS_FILE = path.join(__dirname, '..', 'data', 'accounts.json');
-
 class AccountVault {
-  constructor() {
-    this.accounts = [];
-    this.activeAccountId = null;
-    this.init();
-  }
+  constructor({ webUserId, storage, initialAccounts = [], activeAccountId = null }) {
+    this.webUserId = webUserId;
+    this.storage = storage;
+    this.accounts = Array.isArray(initialAccounts) ? initialAccounts.map(a => ({ ...a })) : [];
+    this.activeAccountId = activeAccountId || null;
+    this._saveQueue = Promise.resolve();
 
-  init() {
-    try {
-      if (fs.existsSync(ACCOUNTS_FILE)) {
-        const raw = fs.readFileSync(ACCOUNTS_FILE, 'utf-8');
-        this.accounts = JSON.parse(raw);
-        if (this.accounts.length > 0) {
-          const active = this.accounts.find(a => a.isActive);
-          this.activeAccountId = active ? active.id : this.accounts[0].id;
-        }
-      } else {
-        this.accounts = [];
-        this.save();
-      }
-    } catch (e) {
-      this.accounts = [];
+    if (this.accounts.length > 0 && !this.accounts.some(a => a.id === this.activeAccountId)) {
+      const marked = this.accounts.find(a => a.isActive);
+      this.activeAccountId = marked ? marked.id : this.accounts[0].id;
     }
+    this.accounts.forEach(a => {
+      a.isActive = (a.id === this.activeAccountId);
+    });
   }
 
   save() {
-    try {
-      fs.mkdirSync(path.dirname(ACCOUNTS_FILE), { recursive: true });
-      fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify(this.accounts, null, 2), 'utf-8');
-    } catch (e) {
-      console.warn('Failed to save accounts vault:', e.message);
-    }
+    if (!this.storage || !this.webUserId) return Promise.resolve();
+    const snapshotAccounts = this.accounts.map(a => ({ ...a }));
+    const snapshotActiveId = this.activeAccountId;
+
+    this._saveQueue = this._saveQueue
+      .then(() =>
+        this.storage.updateUser(this.webUserId, {
+          discordAccounts: snapshotAccounts,
+          activeDiscordAccountId: snapshotActiveId
+        })
+      )
+      .catch(err => {
+        console.warn(`[AccountVault:${this.webUserId}] Failed to save to storage:`, err.message);
+      });
+
+    return this._saveQueue;
+  }
+
+  _maskToken(token) {
+    if (!token || typeof token !== 'string') return '';
+    if (token.length <= 12) return '***';
+    return `${token.slice(0, 6)}...${token.slice(-6)}`;
   }
 
   getAccounts() {
@@ -49,6 +53,8 @@ class AccountVault {
       email: acc.email || null,
       phone: acc.phone || null,
       verified: acc.verified !== undefined ? acc.verified : null,
+      hasToken: Boolean(acc.token),
+      tokenPreview: this._maskToken(acc.token),
       isActive: acc.id === this.activeAccountId,
       addedAt: acc.addedAt
     }));
@@ -63,10 +69,10 @@ class AccountVault {
   }
 
   getActiveAccount() {
-    return this.accounts.find(a => a.id === this.activeAccountId);
+    return this.accounts.find(a => a.id === this.activeAccountId) || this.accounts[0] || null;
   }
 
-  addOrUpdateAccount(token, profile, label = 'Tài khoản chính', makeActive = true) {
+  async addOrUpdateAccount(token, profile, label = 'Tài khoản chính', makeActive = true) {
     const cleanToken = (token || '').trim().replace(/^['"]|['"]$/g, '').replace(/^(Authorization:|Bearer|Bot)\s+/i, '').trim();
     const existingIndex = this.accounts.findIndex(a => a.userId === profile.id || a.token === cleanToken);
 
@@ -80,13 +86,12 @@ class AccountVault {
       email: profile.email || null,
       phone: profile.phone || null,
       verified: profile.verified !== undefined ? profile.verified : null,
-      label: label || profile.username,
-      addedAt: new Date().toISOString(),
+      label: label || (existingIndex >= 0 ? this.accounts[existingIndex].label : null) || profile.username,
+      addedAt: existingIndex >= 0 ? (this.accounts[existingIndex].addedAt || new Date().toISOString()) : new Date().toISOString(),
       isActive: makeActive ? true : (existingIndex >= 0 ? this.accounts[existingIndex].isActive : false)
     };
 
     if (makeActive) {
-      // Mark others inactive
       this.accounts.forEach(a => { a.isActive = false; });
       accountObj.isActive = true;
       this.activeAccountId = accountObj.id;
@@ -103,21 +108,26 @@ class AccountVault {
       this.accounts[0].isActive = true;
     }
 
-    this.save();
-    return accountObj;
+    await this.save();
+    return {
+      ...accountObj,
+      token: undefined,
+      hasToken: Boolean(accountObj.token),
+      tokenPreview: this._maskToken(accountObj.token)
+    };
   }
 
-  setActiveAccount(id) {
+  async setActiveAccount(id) {
     const found = this.accounts.find(a => a.id === id);
     if (!found) return null;
 
     this.accounts.forEach(a => { a.isActive = (a.id === id); });
     this.activeAccountId = id;
-    this.save();
+    await this.save();
     return found;
   }
 
-  removeAccount(id) {
+  async removeAccount(id) {
     this.accounts = this.accounts.filter(a => a.id !== id);
     if (this.activeAccountId === id) {
       this.activeAccountId = this.accounts.length > 0 ? this.accounts[0].id : null;
@@ -126,9 +136,9 @@ class AccountVault {
         if (newActive) newActive.isActive = true;
       }
     }
-    this.save();
+    await this.save();
     return true;
   }
 }
 
-module.exports = new AccountVault();
+module.exports = AccountVault;

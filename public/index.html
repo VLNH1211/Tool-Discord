@@ -34,9 +34,123 @@
 </head>
 <body class="bg-[#1e1f22] text-[#dbdee1] min-h-screen flex flex-col antialiased selection:bg-[#5865f2] selection:text-white">
 
+  <!-- ========================================================= -->
+  <!-- WEB AUTHENTICATION GATE SCREEN (LOGIN / REGISTER / SETUP) -->
+  <!-- ========================================================= -->
+  <div id="webAuthScreen" class="min-h-screen flex items-center justify-center p-4 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-[#2b2d31] via-[#1e1f22] to-[#111214]">
+    <div class="w-full max-w-md space-y-6">
+      <!-- Brand Header -->
+      <div class="text-center space-y-2">
+        <div class="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-[#5865f2] to-indigo-600 flex items-center justify-center shadow-2xl shadow-indigo-500/30 border border-indigo-400/30">
+          <svg class="w-9 h-9 text-white" viewBox="0 0 127.14 96.36" fill="currentColor">
+            <path d="M107.7,8.07A105.15,105.15,0,0,0,81.47,0a72.06,72.06,0,0,0-3.36,6.83A97.68,97.68,0,0,0,49,0,106,106,0,0,0,22.75,8.09C-2.48,46-1.5,83,1.38,119.5a106.66,106.66,0,0,0,32.61,16.57,77.7,77.7,0,0,0,6.85-11.08,68.42,68.42,0,0,1-10.85-5.18c.91-.66,1.8-1.34,2.66-2a75.57,75.57,0,0,0,64.32,0c.87.71,1.76,1.39,2.66,2a68.68,68.68,0,0,1-10.87,5.19,77,77,0,0,0,6.89,11.1,105.25,105.25,0,0,0,32.63-16.59C128.84,79.8,126.7,42.85,107.7,8.07ZM42.45,65.69C36.18,65.69,31,60,31,53s5-12.74,11.43-12.74S54,45.91,53.89,53,48.84,65.69,42.45,65.69Zm42.24,0C78.41,65.69,73.25,60,73.25,53s5-12.74,11.44-12.74S96.23,45.91,96.12,53,91.08,65.69,84.69,65.69Z"/>
+          </svg>
+        </div>
+        <h1 class="text-2xl font-black text-white tracking-tight">Discord Mission Control</h1>
+        <p class="text-xs text-[#949ba4]">Đăng nhập tài khoản Web để lưu trữ Token Discord riêng tư &amp; chạy 24/7</p>
+      </div>
+
+      <!-- Auth Card -->
+      <div class="bg-[#2b2d31] rounded-2xl border border-[#383a40] shadow-2xl overflow-hidden">
+        <!-- First-Time Admin Setup Notice -->
+        <div id="firstAdminSetupBanner" class="hidden bg-amber-500/10 border-b border-amber-500/30 px-5 py-3 text-xs text-amber-200 flex items-start space-x-2.5">
+          <span class="text-base leading-none">👑</span>
+          <div>
+            <div class="font-bold text-amber-300">Khởi tạo hệ thống lần đầu</div>
+            <div class="text-[11px] text-amber-200/80 mt-0.5">Tài khoản đầu tiên được tạo sẽ tự động trở thành <strong>Admin Quản Trị</strong> và kế thừa dữ liệu hiện có.</div>
+          </div>
+        </div>
+
+        <!-- Mode Switcher Tabs -->
+        <div id="authModeTabs" class="grid grid-cols-2 bg-[#242629] border-b border-[#383a40] p-1.5 gap-1.5">
+          <button type="button" id="tabBtnWebLogin" class="py-2 rounded-xl text-xs font-bold transition-all bg-[#5865f2] text-white shadow cursor-pointer">
+            🔐 Đăng Nhập
+          </button>
+          <button type="button" id="tabBtnWebRegister" class="py-2 rounded-xl text-xs font-bold transition-all text-[#949ba4] hover:text-white cursor-pointer">
+            ✨ Đăng Ký Tài Khoản
+          </button>
+        </div>
+
+        <!-- Loading indicator before config loads -->
+        <div id="authLoadingState" class="p-8 text-center space-y-3">
+          <div class="w-8 h-8 border-2 border-[#5865f2] border-t-transparent rounded-full animate-spin mx-auto"></div>
+          <div class="text-xs text-[#949ba4] font-mono">Đang kiểm tra phiên đăng nhập...</div>
+        </div>
+
+        <!-- Login Form -->
+        <form id="formWebLogin" class="hidden p-6 space-y-4">
+          <div>
+            <label class="block text-xs font-bold text-[#dbdee1] mb-1.5">Tên đăng nhập (Username):</label>
+            <input type="text" id="loginUsername" required autocomplete="username" placeholder="Nhập tên đăng nhập..." class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-[#5865f2]">
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-[#dbdee1] mb-1.5">Mật khẩu:</label>
+            <div class="relative">
+              <input type="password" id="loginPassword" required autocomplete="current-password" placeholder="Nhập mật khẩu..." class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-[#5865f2] pr-14">
+              <button type="button" data-toggle-pass="loginPassword" class="btn-toggle-pass absolute right-3 top-2.5 text-xs text-[#949ba4] hover:text-white px-2 py-0.5 rounded">Hiện</button>
+            </div>
+          </div>
+
+          <div id="webLoginAlert" class="hidden text-xs p-3 rounded-xl border font-mono"></div>
+
+          <button type="submit" id="btnWebLoginSubmit" class="w-full bg-[#5865f2] hover:bg-[#4752c4] text-white py-3 rounded-xl font-bold text-sm shadow-lg shadow-indigo-500/20 transition-all cursor-pointer">
+            Đăng Nhập Vào Bảng Điều Khiển
+          </button>
+        </form>
+
+        <!-- Register Form -->
+        <form id="formWebRegister" class="hidden p-6 space-y-4">
+          <div id="regDisabledNotice" class="hidden bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs p-3.5 rounded-xl font-mono text-center">
+            🔒 Quản trị viên hiện đang tạm khóa chức năng tự đăng ký tài khoản mới.
+          </div>
+
+          <div id="regFieldsContainer" class="space-y-4">
+            <div>
+              <label class="block text-xs font-bold text-[#dbdee1] mb-1.5">Tên đăng nhập (3-32 ký tự, không dấu):</label>
+              <input type="text" id="regUsername" required autocomplete="username" placeholder="Ví dụ: vlnh, minhanh123..." class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-[#5865f2]">
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-[#dbdee1] mb-1.5">Tên hiển thị (Tùy chọn):</label>
+              <input type="text" id="regDisplayName" placeholder="Ví dụ: Hoàng Vĩnh..." class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-[#5865f2]">
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-[#dbdee1] mb-1.5">Mật khẩu (Tối thiểu 6 ký tự):</label>
+              <div class="relative">
+                <input type="password" id="regPassword" required autocomplete="new-password" placeholder="Nhập mật khẩu..." class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-[#5865f2] pr-14">
+                <button type="button" data-toggle-pass="regPassword" class="btn-toggle-pass absolute right-3 top-2.5 text-xs text-[#949ba4] hover:text-white px-2 py-0.5 rounded">Hiện</button>
+              </div>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-[#dbdee1] mb-1.5">Nhập lại mật khẩu:</label>
+              <input type="password" id="regPasswordConfirm" required autocomplete="new-password" placeholder="Xác nhận lại mật khẩu..." class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-[#5865f2]">
+            </div>
+            <div id="regInviteCodeBox" class="hidden">
+              <label class="block text-xs font-bold text-amber-300 mb-1.5">🎟️ Mã Mời (Invite Code):</label>
+              <input type="text" id="regInviteCode" placeholder="Nhập mã mời từ Admin..." class="w-full bg-[#1e1f22] border border-amber-500/40 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-amber-400 font-mono">
+            </div>
+
+            <div id="webRegisterAlert" class="hidden text-xs p-3 rounded-xl border font-mono"></div>
+
+            <button type="submit" id="btnWebRegisterSubmit" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white py-3 rounded-xl font-bold text-sm shadow-lg transition-all cursor-pointer">
+              Tạo Tài Khoản &amp; Đăng Nhập Ngay
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Storage Engine Pill -->
+      <div class="text-center">
+        <span id="authStorageBadge" class="inline-flex items-center space-x-1.5 text-[11px] font-mono text-[#949ba4] bg-[#2b2d31] px-3 py-1 rounded-full border border-[#383a40]">
+          <span class="w-2 h-2 rounded-full bg-indigo-400"></span>
+          <span>Đang kiểm tra máy chủ lưu trữ...</span>
+        </span>
+      </div>
+    </div>
+  </div>
+
   <!-- TOP NAVBAR -->
-  <header class="bg-[#2b2d31] border-b border-[#1f2023] px-6 py-3 sticky top-0 z-40 shadow-md">
-    <div class="max-w-[1600px] mx-auto flex items-center justify-between">
+  <header id="appHeader" class="hidden bg-[#2b2d31] border-b border-[#1f2023] px-6 py-3 sticky top-0 z-40 shadow-md">
+    <div class="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-3">
       <!-- Logo & Branding -->
       <div class="flex items-center space-x-3">
         <div class="w-10 h-10 rounded-xl bg-[#5865f2] flex items-center justify-center shadow-lg shadow-indigo-500/25">
@@ -47,14 +161,14 @@
         <div>
           <div class="flex items-center space-x-2">
             <h1 class="text-white font-black text-lg tracking-wide">Discord Mission Control</h1>
-            <span class="bg-[#5865f2]/20 text-[#5865f2] border border-[#5865f2]/40 text-xs px-2.5 py-0.5 rounded-full font-mono font-bold">Suite v4.0.0 Pro</span>
+            <span class="bg-[#5865f2]/20 text-[#5865f2] border border-[#5865f2]/40 text-xs px-2.5 py-0.5 rounded-full font-mono font-bold">Suite v4.1.0 Pro</span>
           </div>
-          <p class="text-xs text-[#949ba4]">Hệ thống điều khiển & tự động hóa tài khoản Discord chuyên sâu</p>
+          <p class="text-xs text-[#949ba4]">Hệ thống đa người dùng &amp; lưu trữ Token bảo mật theo tài khoản</p>
         </div>
       </div>
 
       <!-- Right Action & Profile Area -->
-      <div class="flex items-center space-x-3">
+      <div class="flex flex-wrap items-center gap-2.5">
         <!-- Live SSE Status Indicator -->
         <div id="sseStatusBadge" class="hidden sm:flex items-center space-x-2 text-xs bg-[#1e1f22] px-3 py-1.5 rounded-full border border-[#3f4147]">
           <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 pulse-indicator"></span>
@@ -66,11 +180,28 @@
           <!-- Rendered dynamically by app.js -->
         </div>
 
-        <!-- User Profile Pill (Dynamic) -->
-        <div id="userProfileArea" class="flex items-center space-x-3">
+        <!-- Active Discord Profile Pill (Dynamic) -->
+        <div id="userProfileArea" class="flex items-center space-x-2">
           <button id="btnLoginModal" onclick="window.discordApp?.openTokenModal()" class="flex items-center space-x-2 bg-[#5865f2] hover:bg-[#4752c4] text-white px-4 py-2 rounded-lg font-bold text-sm transition-all shadow-md hover:shadow-indigo-500/25 cursor-pointer">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"></path></svg>
-            <span>Nhập User Token</span>
+            <span>Dán Discord Token</span>
+          </button>
+        </div>
+
+        <!-- Logged-In Web User Pill -->
+        <div id="webUserArea" class="flex items-center space-x-2 bg-[#1e1f22] pl-3 pr-2 py-1.5 rounded-xl border border-[#3f4147]">
+          <div class="flex flex-col leading-tight">
+            <div class="flex items-center space-x-1.5">
+              <span id="webUserDisplayName" class="text-xs font-bold text-white max-w-[110px] truncate">--</span>
+              <span id="webUserRoleBadge" class="text-[9px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-bold">USER</span>
+            </div>
+            <span class="text-[10px] text-[#949ba4] font-mono">Tài khoản Web</span>
+          </div>
+          <button id="btnOpenChangePass" title="Đổi mật khẩu Web" class="text-[#949ba4] hover:text-white hover:bg-[#2b2d31] p-1.5 rounded-lg transition-colors cursor-pointer">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+          </button>
+          <button id="btnWebLogout" title="Đăng xuất tài khoản Web" class="text-[#949ba4] hover:text-rose-400 hover:bg-rose-500/10 p-1.5 rounded-lg transition-colors cursor-pointer">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
           </button>
         </div>
       </div>
@@ -79,7 +210,7 @@
 
   <!-- MAIN CONTAINER -->
     <!-- MAIN CONTAINER WITH SIDEBAR LAYOUT -->
-  <main class="max-w-[1600px] mx-auto px-4 sm:px-6 py-6 flex-1 w-full flex flex-col lg:flex-row gap-6 items-start">
+  <main id="appMain" class="hidden max-w-[1600px] mx-auto px-4 sm:px-6 py-6 flex-1 w-full flex flex-col lg:flex-row gap-6 items-start">
 
     <!-- LEFT SIDEBAR NAVIGATION (MỤC 1 -> 7) -->
     <aside class="w-full lg:w-72 flex-shrink-0 flex flex-col space-y-4 lg:sticky lg:top-24">
@@ -181,6 +312,20 @@
               </div>
             </div>
           </button>
+
+          <!-- 8. Quản Trị Hệ Thống (ADMIN ONLY) -->
+          <button id="navBtnAdminTab" data-tab="tab-admin" class="hidden tab-btn w-full px-3.5 py-3 rounded-xl font-bold text-xs transition-all flex items-center justify-between text-[#949ba4] hover:text-white hover:bg-[#2e3035]/70 border border-transparent text-left cursor-pointer group">
+            <div class="flex items-center space-x-3 truncate">
+              <div class="w-8 h-8 rounded-lg bg-rose-500/20 text-rose-400 flex items-center justify-center flex-shrink-0 group-hover:scale-105 transition-transform border border-rose-500/30">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+              </div>
+              <div class="truncate">
+                <div class="font-bold text-rose-200 text-xs truncate">8. Quản Trị Server</div>
+                <div class="text-[10px] text-[#949ba4] font-normal truncate">User Web, Mã Mời, Backup</div>
+              </div>
+            </div>
+            <span class="text-[9px] bg-rose-500/20 text-rose-300 px-1.5 py-0.5 rounded border border-rose-500/30 font-mono font-bold flex-shrink-0">ADMIN</span>
+          </button>
         </nav>
 
         <!-- Sidebar System Info Widget -->
@@ -194,12 +339,12 @@
               </span>
             </div>
             <div class="flex items-center justify-between text-[11px]">
-              <span class="text-[#949ba4]">Tốc độ Đa Game:</span>
-              <span class="text-amber-300 font-mono font-black">+30.0h / 1h thực</span>
+              <span class="text-[#949ba4]">Lưu trữ Server:</span>
+              <span id="sidebarStorageModeText" class="text-cyan-300 font-mono font-bold">--</span>
             </div>
             <div class="flex items-center justify-between text-[11px]">
               <span class="text-[#949ba4]">Phiên bản:</span>
-              <span class="text-indigo-300 font-mono font-bold">Suite v4.0.0 Pro</span>
+              <span class="text-indigo-300 font-mono font-bold">Suite v4.1.0 Pro</span>
             </div>
           </div>
         </div>
@@ -208,6 +353,26 @@
 
     <!-- RIGHT MAIN CONTENT WORKSPACE -->
     <section class="flex-1 min-w-0 w-full flex flex-col space-y-6">
+      <!-- ONBOARDING QUICK PASTE TOKEN BANNER (Shown when logged into web account with 0 Discord tokens saved) -->
+      <div id="noDiscordTokenBanner" class="hidden bg-gradient-to-r from-[#5865f2]/20 via-indigo-900/20 to-[#2b2d31] rounded-2xl border-2 border-[#5865f2]/50 p-5 shadow-xl space-y-3">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div class="flex items-center space-x-3">
+            <div class="w-10 h-10 rounded-xl bg-[#5865f2] text-white flex items-center justify-center font-black text-lg shadow-md">🔑</div>
+            <div>
+              <h3 class="text-sm font-black text-white">Dán Mã Token Discord Để Lưu Vào Tài Khoản Web Của Bạn</h3>
+              <p class="text-xs text-[#b5bac1]">Token sẽ được mã hóa bảo mật (AES-256) và lưu vĩnh viễn vào tài khoản <strong id="onboardingWebUsername" class="text-indigo-300 font-mono">--</strong>. Lần sau đăng nhập lại sẽ tự động nạp sẵn!</p>
+            </div>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 pt-1">
+          <input type="text" id="quickBannerLabel" placeholder="Tên gợi nhớ (VD: Nick Chính)" class="md:col-span-3 bg-[#1e1f22] border border-[#3f4147] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#5865f2]">
+          <input type="password" id="quickBannerToken" placeholder="Dán Discord User Token của bạn vào đây..." class="md:col-span-6 bg-[#1e1f22] border border-[#3f4147] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#5865f2] font-mono">
+          <button type="button" id="btnQuickSaveDiscordToken" class="md:col-span-3 bg-[#5865f2] hover:bg-[#4752c4] text-white px-4 py-2.5 rounded-xl font-bold text-xs shadow-md transition-all cursor-pointer">
+            💾 Lưu &amp; Kết Nối Ngay
+          </button>
+        </div>
+      </div>
+
       <div class="bg-[#2b2d31] rounded-2xl border border-[#383a40] shadow-xl overflow-hidden">
 
         <!-- ========================================== -->
@@ -1086,8 +1251,8 @@
               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"/></svg>
               <span>+ Thêm Tài Khoản</span>
             </button>
-            <button onclick="window.discordApp?.syncAccountsWithServer()" class="bg-[#242629] hover:bg-[#383a40] text-emerald-400 border border-[#3f4147] text-xs px-3.5 py-2 rounded-xl font-mono transition-all flex items-center space-x-1.5 cursor-pointer" title="Đồng bộ ngay với Cloud Render">
-              <span>↻ Đồng Bộ Cloud</span>
+            <button onclick="window.discordApp?.syncAccountsWithServer()" class="bg-[#242629] hover:bg-[#383a40] text-emerald-400 border border-[#3f4147] text-xs px-3.5 py-2 rounded-xl font-mono transition-all flex items-center space-x-1.5 cursor-pointer" title="Làm mới danh sách Token đã lưu trong tài khoản web">
+              <span>↻ Làm Mới Kho Token</span>
             </button>
           </div>
         </div>
@@ -1384,6 +1549,107 @@
         </div>
       </div>
 
+      <!-- ========================================== -->
+      <!-- TAB 8: QUẢN TRỊ HỆ THỐNG (ADMIN ONLY)       -->
+      <!-- ========================================== -->
+      <div id="tab-admin" class="tab-content hidden p-6 space-y-6">
+        <div class="bg-[#313338] p-5 rounded-xl border border-[#3f4147] flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <h2 class="text-base font-bold text-white flex items-center space-x-2">
+              <span class="text-lg">🛡️</span>
+              <span>Trung Tâm Quản Trị Server &amp; Tài Khoản Web (Admin Control)</span>
+            </h2>
+            <p class="text-xs text-[#949ba4] mt-1">
+              Quản lý toàn bộ người dùng đăng nhập vào Web, cài đặt Mã Mời / Tự Đăng Ký, và Sao lưu / Khôi phục cơ sở dữ liệu.
+            </p>
+          </div>
+          <button id="btnRefreshAdminOverview" class="bg-[#242629] hover:bg-[#383a40] text-indigo-300 border border-[#3f4147] text-xs px-4 py-2 rounded-xl font-mono cursor-pointer">
+            ↻ Làm Mới Dữ Liệu
+          </button>
+        </div>
+
+        <!-- Storage Engine & Backup/Restore Row -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div class="bg-[#242629] p-5 rounded-xl border border-[#383a40] space-y-4">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-bold text-white">🗄️ Trạng Thái Cơ Sở Dữ Liệu &amp; Sao Lưu</h3>
+              <span id="adminDbBadge" class="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">--</span>
+            </div>
+            <p id="adminDbDescription" class="text-xs text-[#949ba4]">Đang kiểm tra trạng thái lưu trữ...</p>
+            <div class="flex flex-wrap items-center gap-3 pt-1">
+              <button id="btnAdminExportBackup" class="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-xl text-xs font-bold shadow cursor-pointer">
+                ⬇️ Tải File Sao Lưu (.JSON)
+              </button>
+              <label class="bg-[#313338] hover:bg-[#383a40] text-amber-300 border border-amber-500/40 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer">
+                <span>⬆️ Khôi Phục Từ File (.JSON)</span>
+                <input type="file" id="inputAdminRestoreFile" accept=".json" class="hidden">
+              </label>
+            </div>
+          </div>
+
+          <!-- Registration & Invite Code Settings -->
+          <div class="bg-[#242629] p-5 rounded-xl border border-[#383a40] space-y-4">
+            <h3 class="text-sm font-bold text-white">🔐 Chính Sách Đăng Ký Tài Khoản Web</h3>
+            <div class="space-y-3">
+              <label class="flex items-center justify-between bg-[#1e1f22] px-4 py-2.5 rounded-xl border border-[#3f4147] cursor-pointer">
+                <span class="text-xs text-white font-semibold">Cho phép người mới tự Đăng Ký tài khoản</span>
+                <input type="checkbox" id="adminToggleAllowReg" class="w-4 h-4 accent-[#5865f2]">
+              </label>
+              <label class="flex items-center justify-between bg-[#1e1f22] px-4 py-2.5 rounded-xl border border-[#3f4147] cursor-pointer">
+                <span class="text-xs text-white font-semibold">Bắt buộc nhập Mã Mời (Invite Code) khi đăng ký</span>
+                <input type="checkbox" id="adminToggleRequireInvite" class="w-4 h-4 accent-[#5865f2]">
+              </label>
+              <div class="flex items-center space-x-2">
+                <input type="text" id="adminInputInviteCode" placeholder="Nhập Mã Mời (VD: VIP2026)..." class="flex-1 bg-[#1e1f22] border border-[#3f4147] rounded-xl px-3.5 py-2 text-xs text-white font-mono focus:outline-none focus:border-[#5865f2]">
+                <button id="btnAdminSaveConfig" class="bg-[#5865f2] hover:bg-[#4752c4] text-white px-4 py-2 rounded-xl text-xs font-bold cursor-pointer">
+                  Lưu Cấu Hình
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Create Web User Form -->
+        <div class="bg-[#242629] p-5 rounded-xl border border-[#383a40] space-y-3">
+          <h3 class="text-sm font-bold text-white">➕ Cấp Tài Khoản Web Mới (Thủ Công)</h3>
+          <div class="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
+            <input type="text" id="adminCreateUsername" placeholder="Username (VD: user02)" class="bg-[#1e1f22] border border-[#3f4147] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#5865f2]">
+            <input type="text" id="adminCreateDisplayName" placeholder="Tên hiển thị" class="bg-[#1e1f22] border border-[#3f4147] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#5865f2]">
+            <input type="password" id="adminCreatePassword" placeholder="Mật khẩu (>= 6 ký tự)" class="bg-[#1e1f22] border border-[#3f4147] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#5865f2]">
+            <select id="adminCreateRole" class="bg-[#1e1f22] border border-[#3f4147] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#5865f2]">
+              <option value="user">Member (Người dùng)</option>
+              <option value="admin">Admin (Quản trị)</option>
+            </select>
+            <button id="btnAdminCreateUser" class="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 rounded-xl text-xs font-bold cursor-pointer">
+              + Tạo Tài Khoản
+            </button>
+          </div>
+        </div>
+
+        <!-- Users List Table -->
+        <div class="bg-[#242629] rounded-xl border border-[#383a40] overflow-hidden">
+          <div class="px-5 py-3.5 border-b border-[#383a40] flex items-center justify-between">
+            <h3 class="text-sm font-bold text-white">👥 Danh Sách Người Dùng Web (<span id="adminUserCount">0</span>)</h3>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-[#1e1f22] text-[#949ba4] uppercase font-mono text-[11px]">
+                <tr>
+                  <th class="px-4 py-3">Tài Khoản Web</th>
+                  <th class="px-4 py-3">Quyền</th>
+                  <th class="px-4 py-3">Token Discord Đã Lưu</th>
+                  <th class="px-4 py-3">Trạng Thái Chạy 24/7</th>
+                  <th class="px-4 py-3 text-right">Thao Tác</th>
+                </tr>
+              </thead>
+              <tbody id="adminUsersTableBody" class="divide-y divide-[#383a40]">
+                <tr><td colspan="5" class="p-6 text-center text-[#949ba4]">Đang tải danh sách...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
     </div>
 
     <!-- LIVE REVERSE-ENGINEERING CONSOLE / TERMINAL (BOTTOM) -->
@@ -1412,7 +1678,7 @@
 
       <!-- Terminal Output Box -->
       <div id="terminalOutput" class="terminal-window p-4 h-56 overflow-y-auto space-y-1 divide-y divide-white/[0.03]">
-        <div class="text-[#949ba4] text-xs font-mono py-1">[HỆ THỐNG] Discord Mission Control Suite v4.0.0 (Multi-Game 30x) sẵn sàng.</div>
+        <div class="text-[#949ba4] text-xs font-mono py-1">[HỆ THỐNG] Discord Mission Control Suite v4.1.0 Pro (Multi-User &amp; Safe Non-Quest Presets) sẵn sàng.</div>
       </div>
     </div>
       </section>
@@ -1449,14 +1715,39 @@
 
       <div class="flex items-center justify-end space-x-3 pt-2">
         <button id="btnCancelTokenModal" class="px-4 py-2 text-xs text-[#949ba4] hover:text-white font-medium">Hủy bỏ</button>
-        <button id="btnSubmitToken" class="bg-[#5865f2] hover:bg-[#4752c4] text-white px-5 py-2.5 rounded-xl font-bold text-xs shadow-md transition-all flex items-center space-x-2">
-          <span>Xác thực & Thêm vào Vault</span>
+        <button id="btnSubmitToken" class="bg-[#5865f2] hover:bg-[#4752c4] text-white px-5 py-2.5 rounded-xl font-bold text-xs shadow-md transition-all flex items-center space-x-2 cursor-pointer">
+          <span>💾 Lưu Vào Tài Khoản Web &amp; Kết Nối</span>
         </button>
       </div>
     </div>
   </div>
 
+  <!-- CHANGE WEB PASSWORD MODAL -->
+  <div id="changePasswordModal" class="fixed inset-0 z-50 flex items-center justify-center p-4 modal-backdrop hidden">
+    <div class="bg-[#2b2d31] rounded-2xl border border-[#383a40] max-w-md w-full p-6 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-[#383a40] pb-3">
+        <h3 class="text-base font-bold text-white">🔑 Đổi Mật Khẩu Tài Khoản Web</h3>
+        <button id="btnCloseChangePassModal" class="text-[#949ba4] hover:text-white p-1 rounded-lg cursor-pointer">✕</button>
+      </div>
+      <div class="space-y-3">
+        <div>
+          <label class="block text-xs font-bold text-[#949ba4] mb-1">Mật khẩu hiện tại:</label>
+          <input type="password" id="inputCurWebPass" class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-xl px-4 py-2 text-xs text-white focus:outline-none focus:border-[#5865f2]">
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-[#949ba4] mb-1">Mật khẩu mới (tối thiểu 6 ký tự):</label>
+          <input type="password" id="inputNewWebPass" class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-xl px-4 py-2 text-xs text-white focus:outline-none focus:border-[#5865f2]">
+        </div>
+      </div>
+      <div id="changePassAlert" class="hidden text-xs p-3 rounded-xl border font-mono"></div>
+      <div class="flex justify-end space-x-2 pt-2">
+        <button id="btnCancelChangePass" class="px-4 py-2 text-xs text-[#949ba4] hover:text-white cursor-pointer">Hủy</button>
+        <button id="btnSubmitChangePass" class="bg-[#5865f2] hover:bg-[#4752c4] text-white px-5 py-2 rounded-xl font-bold text-xs cursor-pointer">Cập Nhật Mật Khẩu</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Custom Scripts -->
-  <script src="/js/app.js?v=3.9.7"></script>
+  <script src="/js/app.js?v=4.1.0"></script>
 </body>
 </html>

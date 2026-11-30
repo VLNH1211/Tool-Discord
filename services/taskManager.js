@@ -1,14 +1,15 @@
-const fs = require('fs');
-const path = require('path');
 const { v4: uuidv4 } = require('uuid');
 const discordClient = require('./discordClient');
 const detectables = require('./detectables');
-const gateway = require('./gateway');
-
-const PLAYTIME_FILE = path.join(__dirname, '../data/playtime_stats.json');
 
 class TaskManager {
-  constructor() {
+  constructor({ webUserId, gateway, streamService, storage, initialPlaytimeStats = {}, initialSettings = {} } = {}) {
+    this.webUserId = webUserId || 'default';
+    this.gateway = gateway;
+    this.streamService = streamService;
+    this.storage = storage || null;
+    this.playtimeStatsData = (initialPlaytimeStats && typeof initialPlaytimeStats === 'object') ? { ...initialPlaytimeStats } : {};
+    this._saveQueue = Promise.resolve();
     this.sseClients = new Set();
     this.logs = [];
     this.maxLogs = 300;
@@ -23,7 +24,8 @@ class TaskManager {
       enableGatewayPresence: true,
       diversityDelayMs: 1200,
       diversityJitterMs: 600,
-      playtimeIntervalSec: 30
+      playtimeIntervalSec: 30,
+      ...(initialSettings || {})
     };
 
     this.accumulatedPlaytimeSeconds = 0;
@@ -105,9 +107,11 @@ class TaskManager {
     };
 
     // Attach gateway logger
-    gateway.setLogger((msg, type) => {
-      this.addLog(msg, type);
-    });
+    if (this.gateway) {
+      this.gateway.setLogger((msg, type) => {
+        this.addLog(msg, type);
+      });
+    }
   }
 
   // --- SSE & LOGGING ---
@@ -122,7 +126,7 @@ class TaskManager {
       playtime: this.getPlaytimeStatus(),
       quest: this.getQuestStatus(),
       purge: this.getPurgeStatus(),
-      autoResponder: gateway.getAutoResponderSettings(),
+      autoResponder: this.gateway ? this.gateway.getAutoResponderSettings() : {},
       logs: this.logs.slice(-100)
     });
   }
@@ -191,8 +195,8 @@ class TaskManager {
 
     this._loadPlaytimeStats();
 
-    if (this.settings.enableGatewayPresence && token) {
-      gateway.connect(token);
+    if (this.settings.enableGatewayPresence && token && this.gateway) {
+      this.gateway.connect(token);
     }
 
     this.broadcastSSE('user_update', {
@@ -204,12 +208,18 @@ class TaskManager {
 
   updateSettings(newSettings) {
     this.settings = { ...this.settings, ...newSettings };
-    if (newSettings.enableGatewayPresence !== undefined) {
+    if (newSettings.enableGatewayPresence !== undefined && this.gateway) {
       if (newSettings.enableGatewayPresence && this.user.token) {
-        gateway.connect(this.user.token);
+        this.gateway.connect(this.user.token);
       } else {
-        gateway.disconnect();
+        this.gateway.disconnect();
       }
+    }
+    if (this.storage && this.webUserId) {
+      const snapshot = { ...this.settings };
+      this._saveQueue = this._saveQueue
+        .then(() => this.storage.updateUser(this.webUserId, { settings: snapshot }))
+        .catch(() => {});
     }
     this.broadcastSSE('settings_update', this.settings);
     this.addLog(`Cấu hình đã được cập nhật thành công.`, 'INFO');
@@ -327,8 +337,8 @@ class TaskManager {
           );
 
           // Update Gateway presence briefly if enabled
-          if (this.settings.enableGatewayPresence) {
-            gateway.updatePresence(game.name, game.id);
+          if (this.settings.enableGatewayPresence && this.gateway) {
+            this.gateway.updatePresence(game.name, game.id);
           }
         } else {
           this.diversityTask.errorCount++;
@@ -366,8 +376,8 @@ class TaskManager {
     this.diversityTask.currentGame = null;
     this.broadcastSSE('diversity_status', this.getDiversityStatus());
 
-    if (this.settings.enableGatewayPresence) {
-      gateway.clearPresence();
+    if (this.settings.enableGatewayPresence && this.gateway) {
+      this.gateway.clearPresence();
     }
   }
 
@@ -375,34 +385,31 @@ class TaskManager {
 
   _loadPlaytimeStats() {
     try {
-      if (fs.existsSync(PLAYTIME_FILE)) {
-        const raw = fs.readFileSync(PLAYTIME_FILE, 'utf8');
-        const data = JSON.parse(raw);
-        const currentId = this.user.profile?.id || 'default';
-        const userStats = data.accounts?.[currentId] || data;
+      const data = this.playtimeStatsData || {};
+      const currentId = this.user.profile?.id || 'default';
+      const userStats = data.accounts?.[currentId] || (data.accumulatedSeconds ? data : null);
+      if (userStats) {
         this.accumulatedPlaytimeSeconds = userStats.accumulatedSeconds || 0;
         this.targetPlaytimeHours = userStats.targetHours || 5000;
         this.injectedDayOffset = userStats.injectedDayOffset || Math.max(1, Math.ceil(this.accumulatedPlaytimeSeconds / (3600 * 20)) + 1);
+      } else {
+        this.accumulatedPlaytimeSeconds = 0;
+        this.targetPlaytimeHours = 5000;
+        this.injectedDayOffset = 1;
       }
     } catch (e) {
       this.accumulatedPlaytimeSeconds = 0;
       this.targetPlaytimeHours = 5000;
+      this.injectedDayOffset = 1;
     }
   }
 
   _savePlaytimeStats() {
     try {
-      fs.mkdirSync(path.dirname(PLAYTIME_FILE), { recursive: true });
+      const data = this.playtimeStatsData || {};
+      if (!data.accounts) data.accounts = {};
       const currentId = this.user.profile?.id || 'default';
       const currentUsername = this.user.profile?.username || 'user';
-
-      let data = {};
-      if (fs.existsSync(PLAYTIME_FILE)) {
-        try {
-          data = JSON.parse(fs.readFileSync(PLAYTIME_FILE, 'utf8'));
-        } catch (e) {}
-      }
-      if (!data.accounts) data.accounts = {};
 
       const currentTotalSeconds = this.accumulatedPlaytimeSeconds + (this.playtimeTask.status === 'running' ? this.playtimeTask.elapsedSeconds : 0);
 
@@ -415,8 +422,14 @@ class TaskManager {
       };
       data.accumulatedSeconds = currentTotalSeconds;
       data.targetHours = this.targetPlaytimeHours;
+      this.playtimeStatsData = data;
 
-      fs.writeFileSync(PLAYTIME_FILE, JSON.stringify(data, null, 2), 'utf8');
+      if (this.storage && this.webUserId) {
+        const snapshot = JSON.parse(JSON.stringify(data));
+        this._saveQueue = this._saveQueue
+          .then(() => this.storage.updateUser(this.webUserId, { playtimeStats: snapshot }))
+          .catch(err => console.warn(`[TaskManager:${this.webUserId}] Save stats error:`, err.message));
+      }
     } catch (e) {
       // ignore
     }
@@ -548,9 +561,23 @@ class TaskManager {
       );
     }
 
-    if (this.settings.enableGatewayPresence) {
-      gateway.updatePresence(this.playtimeTask.game.name, this.playtimeTask.game.id);
+    if (this.settings.enableGatewayPresence && this.gateway) {
+      this.gateway.updatePresence(this.playtimeTask.game.name, this.playtimeTask.game.id);
     }
+
+    // Save runtime preference so Playtime can auto-resume after server restarts (when DB persists)
+    this._saveRuntimePlaytimePref(true, {
+      mode: this.playtimeTask.mode,
+      gameCount: activeCount,
+      gameId: this.playtimeTask.game?.id,
+      gameName: this.playtimeTask.game?.name,
+      executable: this.playtimeTask.game?.executable,
+      intervalSec: this.playtimeTask.intervalSec,
+      targetHours: this.targetPlaytimeHours,
+      speedMultiplier: multiplier,
+      autoHourlyInject: this.playtimeTask.autoHourlyInject,
+      autoInjectHours: this.playtimeTask.autoInjectHours
+    });
 
     // Send initial launch + heartbeats
     if (isMulti) {
@@ -736,12 +763,12 @@ class TaskManager {
 
   async _sendPlaytimeHeartbeat(isInitial = false, isFinal = false) {
     try {
-      if (this.settings.enableGatewayPresence && this.user.token) {
-        if (!gateway.isConnected) {
-          gateway.connect(this.user.token);
+      if (this.settings.enableGatewayPresence && this.user.token && this.gateway) {
+        if (!this.gateway.isConnected) {
+          this.gateway.connect(this.user.token);
         }
-        if (this.playtimeTask.game && (!gateway.currentActivity || gateway.currentActivity.name !== this.playtimeTask.game.name)) {
-          gateway.updatePresence(this.playtimeTask.game.name, this.playtimeTask.game.id);
+        if (this.playtimeTask.game && (!this.gateway.currentActivity || this.gateway.currentActivity.name !== this.playtimeTask.game.name)) {
+          this.gateway.updatePresence(this.playtimeTask.game.name, this.playtimeTask.game.id);
         }
       }
 
@@ -787,13 +814,13 @@ class TaskManager {
     try {
       if (!this.playtimeTask.games || this.playtimeTask.games.length === 0) return;
 
-      if (this.settings.enableGatewayPresence && this.user.token) {
-        if (!gateway.isConnected) {
-          gateway.connect(this.user.token);
+      if (this.settings.enableGatewayPresence && this.user.token && this.gateway) {
+        if (!this.gateway.isConnected) {
+          this.gateway.connect(this.user.token);
         }
         const mainGame = this.playtimeTask.games[0];
-        if (!gateway.currentActivity || gateway.currentActivity.name !== mainGame.name) {
-          gateway.updatePresence(mainGame.name, mainGame.id);
+        if (!this.gateway.currentActivity || this.gateway.currentActivity.name !== mainGame.name) {
+          this.gateway.updatePresence(mainGame.name, mainGame.id);
         }
       }
 
@@ -936,8 +963,8 @@ class TaskManager {
       }
     }
 
-    if (this.settings.enableGatewayPresence && games.length > 0) {
-      gateway.updatePresence(games[0].name, games[0].id);
+    if (this.settings.enableGatewayPresence && games.length > 0 && this.gateway) {
+      this.gateway.updatePresence(games[0].name, games[0].id);
     }
 
     this.accumulatedPlaytimeSeconds += (totalSuccessHours * 3600);
@@ -1094,12 +1121,42 @@ class TaskManager {
     this.playtimeTask.status = 'stopped';
     this.accumulatedPlaytimeSeconds += this.playtimeTask.elapsedSeconds;
     this._savePlaytimeStats();
+    this._saveRuntimePlaytimePref(false, null);
     this.addLog(`⏹ Đã dừng AFK Playtime cho ${targetDesc}. Tổng thời gian phiên: ${hours} giờ (${totalSecs}s). Tổng tích lũy: ${(this.accumulatedPlaytimeSeconds / 3600).toFixed(2)} giờ.`, 'WARN');
     this.broadcastSSE('playtime_status', this.getPlaytimeStatus());
 
-    if (this.settings.enableGatewayPresence) {
-      gateway.clearPresence();
+    if (this.settings.enableGatewayPresence && this.gateway) {
+      this.gateway.clearPresence();
     }
+  }
+
+  _saveRuntimePlaytimePref(enabled, config = null) {
+    if (!this.storage || !this.webUserId) return;
+    const activePlaytime = enabled ? { running: true, config, updatedAt: new Date().toISOString() } : { running: false };
+    this._saveQueue = this._saveQueue
+      .then(() => this.storage.updateUser(this.webUserId, { runtimePrefs: { activePlaytime } }))
+      .catch(() => {});
+  }
+
+  destroy() {
+    this.diversityTask.shouldStop = true;
+    this.purgeTask.shouldStop = true;
+    this.questTask.shouldStop = true;
+    if (this.playtimeTask.timer) {
+      clearInterval(this.playtimeTask.timer);
+      this.playtimeTask.timer = null;
+    }
+    this.playtimeTask.status = 'stopped';
+    if (this.gateway) {
+      this.gateway.disconnect();
+    }
+    if (this.streamService) {
+      try { this.streamService.stopStream(); } catch (e) {}
+    }
+    for (const client of this.sseClients) {
+      try { client.end(); } catch (e) {}
+    }
+    this.sseClients.clear();
   }
 
   // --- DISCORD QUESTS AUTOMATION (ĐÃ VÔ HIỆU HÓA HOÀN TOÀN ĐỂ BẢO VỆ TÀI KHOẢN) ---
@@ -1144,8 +1201,8 @@ class TaskManager {
     }
     this.questTask.status = 'idle';
     this.questTask.activeQuests = [];
-    if (this.settings.enableGatewayPresence) {
-      gateway.clearPresence();
+    if (this.settings.enableGatewayPresence && this.gateway) {
+      this.gateway.clearPresence();
     }
     this.broadcastSSE('quest_status', this.getQuestStatus());
   }
@@ -1294,4 +1351,4 @@ class TaskManager {
   }
 }
 
-module.exports = new TaskManager();
+module.exports = TaskManager;

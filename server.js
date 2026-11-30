@@ -7,22 +7,22 @@ process.on('uncaughtException', (err) => {
   console.error('⚠️ [CRASH GUARD] Uncaught Exception intercepted:', err.message || err);
 });
 
-process.on('unhandledRejection', (reason, promise) => {
+process.on('unhandledRejection', (reason) => {
   console.error('⚠️ [CRASH GUARD] Unhandled Promise Rejection intercepted:', reason);
 });
+
+const storage = require('./services/storage');
+const authService = require('./services/authService');
+const contextManager = require('./services/contextManager');
 const detectables = require('./services/detectables');
 const discordClient = require('./services/discordClient');
-const taskManager = require('./services/taskManager');
-const gateway = require('./services/gateway');
-const accountVault = require('./services/accountVault');
-const streamService = require('./services/streamService');
-const steamBooster = require('./services/steamBooster');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+app.set('trust proxy', 1);
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '5mb' }));
 
 // Disable caching for frontend scripts and HTML so updates apply immediately
 app.use((req, res, next) => {
@@ -36,7 +36,144 @@ app.use((req, res, next) => {
 
 app.use(express.static(path.join(__dirname, 'public'), { etag: false, maxAge: 0 }));
 
-// --- SSE ENDPOINT ---
+// --- PUBLIC HEALTH & WEB AUTH ENDPOINTS ---
+
+app.get('/health', (req, res) => {
+  res.json({
+    status: 'healthy',
+    uptime: Math.floor(process.uptime()),
+    timestamp: new Date().toISOString(),
+    storageMode: storage.mode,
+    ...contextManager.getStats()
+  });
+});
+
+app.get('/ping', (req, res) => {
+  res.send('pong');
+});
+
+app.get('/api/auth/web/config', async (req, res) => {
+  try {
+    const config = await authService.getPublicConfig();
+    res.json({ success: true, ...config });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/auth/web/register', async (req, res) => {
+  try {
+    const { username, password, displayName, inviteCode } = req.body;
+    const { user, sessionToken, isFirstAdmin } = await authService.register({
+      username,
+      password,
+      displayName,
+      inviteCode
+    });
+
+    authService.setSessionCookie(req, res, sessionToken);
+    const ctx = await contextManager.getContextForUser(user);
+
+    res.json({
+      success: true,
+      isFirstAdmin,
+      webUser: authService.sanitizeUser(user),
+      accounts: ctx.accountVault.getAccounts(),
+      storageMode: storage.mode
+    });
+  } catch (err) {
+    const status = err.message.includes('Admin') || err.message.includes('Mã mời') ? 403 : 400;
+    res.status(status).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/auth/web/login', async (req, res) => {
+  try {
+    const { username, password } = req.body;
+    const { user, sessionToken } = await authService.login({ username, password });
+
+    authService.setSessionCookie(req, res, sessionToken);
+    const ctx = await contextManager.getContextForUser(user);
+
+    res.json({
+      success: true,
+      webUser: authService.sanitizeUser(user),
+      accounts: ctx.accountVault.getAccounts(),
+      storageMode: storage.mode
+    });
+  } catch (err) {
+    res.status(401).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/auth/web/logout', (req, res) => {
+  authService.clearSessionCookie(req, res);
+  res.json({ success: true });
+});
+
+// --- AUTHENTICATION MIDDLEWARE FOR ALL PROTECTED API ROUTES ---
+
+async function requireWebAuth(req, res, next) {
+  try {
+    const user = await authService.resolveAuthenticatedUser(req);
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        requireWebAuth: true,
+        message: 'Phiên đăng nhập đã hết hạn hoặc chưa đăng nhập tài khoản web.'
+      });
+    }
+    req.webUser = user;
+    req.ctx = await contextManager.getContextForUser(user);
+    next();
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+}
+
+function requireAdmin(req, res, next) {
+  if (!req.webUser || req.webUser.role !== 'admin') {
+    return res.status(403).json({
+      success: false,
+      message: 'Chỉ tài khoản Quản trị viên (Admin) mới có quyền truy cập chức năng này.'
+    });
+  }
+  next();
+}
+
+app.use('/api', requireWebAuth);
+
+// --- AUTHENTICATED WEB ACCOUNT INFO ---
+
+app.get('/api/auth/web/me', (req, res) => {
+  res.json({
+    success: true,
+    webUser: authService.sanitizeUser(req.webUser),
+    storageMode: storage.mode
+  });
+});
+
+app.post('/api/auth/web/change-password', async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body;
+    const { user, sessionToken } = await authService.changePassword(
+      req.webUser.id,
+      currentPassword,
+      newPassword
+    );
+    authService.setSessionCookie(req, res, sessionToken);
+    res.json({
+      success: true,
+      message: 'Đã đổi mật khẩu thành công!',
+      webUser: authService.sanitizeUser(user)
+    });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+});
+
+// --- SSE ENDPOINT (PER WEB USER) ---
+
 app.get('/api/events', (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
@@ -44,23 +181,20 @@ app.get('/api/events', (req, res) => {
   res.setHeader('X-Accel-Buffering', 'no');
 
   res.write(': connected\n\n');
-  taskManager.addSSEClient(res);
+  req.ctx.taskManager.addSSEClient(res);
 
   req.on('close', () => {
-    taskManager.removeSSEClient(res);
+    req.ctx.taskManager.removeSSEClient(res);
   });
 });
 
-// --- STATUS & SETTINGS ---
-streamService.onStatusChange = (status, log) => {
-  taskManager.broadcastEvent('stream_update', status);
-  if (log && log.message) {
-    taskManager.addLog(log.message, (log.type || 'INFO').toUpperCase());
-  }
-};
+// --- STATUS & SETTINGS (PER WEB USER) ---
 
 app.get('/api/status', (req, res) => {
+  const { taskManager, accountVault, streamService, steamBooster, gateway } = req.ctx;
   res.json({
+    webUser: authService.sanitizeUser(req.webUser),
+    storageMode: storage.mode,
     user: taskManager.user.profile,
     hasToken: Boolean(taskManager.user.token),
     hasAnalyticsToken: Boolean(taskManager.user.analyticsToken),
@@ -78,75 +212,91 @@ app.get('/api/status', (req, res) => {
 });
 
 app.post('/api/settings', (req, res) => {
-  taskManager.updateSettings(req.body);
-  res.json({ success: true, settings: taskManager.settings });
+  req.ctx.taskManager.updateSettings(req.body);
+  res.json({ success: true, settings: req.ctx.taskManager.settings });
 });
 
-// --- AUTHENTICATION & MULTI-ACCOUNT VAULT ---
+// --- DISCORD TOKEN & MULTI-ACCOUNT VAULT (SAVED PER WEB USER) ---
+
 app.post('/api/auth/login', async (req, res) => {
-  const { token, label } = req.body;
-  if (!token) {
-    return res.status(400).json({ success: false, message: 'Vui lòng cung cấp Discord User Token.' });
+  try {
+    const { token, label } = req.body;
+    const { taskManager, accountVault } = req.ctx;
+
+    if (!token) {
+      return res.status(400).json({ success: false, message: 'Vui lòng cung cấp Discord User Token.' });
+    }
+
+    const cleanToken = String(token)
+      .trim()
+      .replace(/^['"]|['"]$/g, '')
+      .replace(/^(Authorization:|Bearer|Bot)\s+/i, '')
+      .trim();
+
+    taskManager.addLog('Đang xác thực Discord Token và lưu vào tài khoản web của bạn...', 'INFO');
+    const result = await discordClient.getCurrentUser(cleanToken);
+
+    if (!result.success) {
+      taskManager.addLog(`Xác thực Discord Token thất bại: ${result.message}`, 'ERROR');
+      return res.status(result.status || 400).json(result);
+    }
+
+    const profile = result.data;
+    const analyticsToken = profile.analytics_token;
+
+    if (!analyticsToken) {
+      taskManager.addLog('Cảnh báo: Discord không trả về analytics_token cho tài khoản này.', 'WARN');
+    } else {
+      taskManager.addLog(`✅ Đã lưu Discord @${profile.username} vào tài khoản "${req.webUser.username}"!`, 'SUCCESS');
+    }
+
+    taskManager.setUser(cleanToken, analyticsToken, profile);
+    const savedAccount = await accountVault.addOrUpdateAccount(cleanToken, profile, label || 'Tài khoản chính', true);
+
+    res.json({
+      success: true,
+      profile,
+      hasAnalyticsToken: Boolean(analyticsToken),
+      account: savedAccount,
+      accounts: accountVault.getAccounts()
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
   }
-
-  // Sanitize token: remove quotes and potential Authorization / Bearer / Bot prefixes
-  let cleanToken = String(token).trim();
-  cleanToken = cleanToken.replace(/^['"]|['"]$/g, '').replace(/^(Authorization:|Bearer|Bot)\s+/i, '').trim();
-
-  taskManager.addLog('Đang xác thực Discord Token và lấy Analytics Token...', 'INFO');
-  const result = await discordClient.getCurrentUser(cleanToken);
-
-  if (!result.success) {
-    taskManager.addLog(`Đăng nhập thất bại: ${result.message}`, 'ERROR');
-    return res.status(result.status || 400).json(result);
-  }
-
-  const profile = result.data;
-  const analyticsToken = profile.analytics_token;
-
-  if (!analyticsToken) {
-    taskManager.addLog('Cảnh báo: Discord không trả về analytics_token cho tài khoản này.', 'WARN');
-  } else {
-    taskManager.addLog(`Xác thực thành công @${profile.username}! Analytics Token đã sẵn sàng.`, 'SUCCESS');
-  }
-
-  taskManager.setUser(cleanToken, analyticsToken, profile);
-  const savedAccount = accountVault.addOrUpdateAccount(cleanToken, profile, label);
-
-  res.json({
-    success: true,
-    profile,
-    hasAnalyticsToken: Boolean(analyticsToken),
-    account: savedAccount,
-    accounts: accountVault.getAccounts()
-  });
 });
 
 app.post('/api/auth/logout', (req, res) => {
+  const { taskManager, gateway } = req.ctx;
   taskManager.setUser(null, null, null);
   gateway.disconnect();
-  taskManager.addLog('Đã đăng xuất tài khoản hiện tại.', 'INFO');
+  taskManager.addLog('Đã ngắt kết nối tài khoản Discord đang chọn.', 'INFO');
   res.json({ success: true });
 });
 
 app.get('/api/accounts', (req, res) => {
-  res.json({ success: true, accounts: accountVault.getAccounts() });
+  res.json({ success: true, accounts: req.ctx.accountVault.getAccounts() });
 });
 
 app.post('/api/accounts/add', async (req, res) => {
   try {
     const { token, label } = req.body;
+    const { taskManager, accountVault } = req.ctx;
     if (!token) {
       return res.status(400).json({ success: false, message: 'Vui lòng cung cấp Discord User Token.' });
     }
-    let cleanToken = String(token).trim().replace(/^['"]|['"]$/g, '').replace(/^(Authorization:|Bearer|Bot)\s+/i, '').trim();
+    const cleanToken = String(token)
+      .trim()
+      .replace(/^['"]|['"]$/g, '')
+      .replace(/^(Authorization:|Bearer|Bot)\s+/i, '')
+      .trim();
+
     const result = await discordClient.getCurrentUser(cleanToken);
     if (!result.success) {
       return res.status(result.status || 400).json(result);
     }
     const profile = result.data;
-    const savedAccount = accountVault.addOrUpdateAccount(cleanToken, profile, label || 'Tài khoản phụ', false);
-    taskManager.addLog(`Đã thêm tài khoản phụ @${profile.username} vào Vault.`, 'SUCCESS');
+    const savedAccount = await accountVault.addOrUpdateAccount(cleanToken, profile, label || 'Tài khoản phụ', false);
+    taskManager.addLog(`Đã thêm tài khoản Discord phụ @${profile.username} vào tài khoản "${req.webUser.username}".`, 'SUCCESS');
     taskManager.broadcastEvent('accounts_update', accountVault.getAccounts());
     res.json({
       success: true,
@@ -158,83 +308,75 @@ app.post('/api/accounts/add', async (req, res) => {
   }
 });
 
-app.post('/api/accounts/sync-all', async (req, res) => {
+app.post('/api/accounts/switch', async (req, res) => {
   try {
-    const { accounts } = req.body;
-    if (!Array.isArray(accounts)) {
-      return res.status(400).json({ success: false, message: 'Danh sách tài khoản không hợp lệ.' });
+    const { accountId } = req.body;
+    const { taskManager, accountVault } = req.ctx;
+    let acc = accountVault.getAccountById(accountId) || accountVault.accounts.find(a => a.userId === accountId);
+
+    if (!acc) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản Discord trong kho của bạn!' });
     }
-    for (const item of accounts) {
-      if (!item.token) continue;
-      const cleanToken = String(item.token).trim();
-      const existing = accountVault.accounts.find(a => a.token === cleanToken || (item.userId && a.userId === item.userId));
-      if (!existing) {
-        let profile = item.profile || (item.userId ? { id: item.userId, username: item.username, global_name: item.global_name, avatar: item.avatar, email: item.email, phone: item.phone, verified: item.verified } : null);
-        const check = await discordClient.getCurrentUser(cleanToken);
-        if (check.success) {
-          profile = check.data;
-        }
-        if (profile) {
-          accountVault.addOrUpdateAccount(cleanToken, profile, item.label || profile.username, Boolean(item.isActive && !accountVault.getActiveAccount()));
-        }
-      }
+
+    acc = await accountVault.setActiveAccount(acc.id);
+    const effectiveToken = acc.token;
+    if (!effectiveToken) {
+      return res.status(400).json({ success: false, message: 'Tài khoản này chưa có Token được lưu.' });
     }
-    taskManager.broadcastEvent('accounts_update', accountVault.getAccounts());
-    res.json({ success: true, accounts: accountVault.getAccounts() });
+
+    taskManager.addLog(`Đang chuyển sang tài khoản Discord @${acc.username}...`, 'INFO');
+    const result = await discordClient.getCurrentUser(effectiveToken);
+    if (!result.success) {
+      return res.status(400).json({ success: false, message: 'Token Discord của tài khoản này đã hết hạn hoặc bị đổi mật khẩu.' });
+    }
+
+    const profile = result.data;
+    taskManager.setUser(effectiveToken, profile.analytics_token, profile);
+    taskManager.addLog(`Đã chuyển đổi sang tài khoản Discord @${profile.username} thành công!`, 'SUCCESS');
+
+    res.json({
+      success: true,
+      profile,
+      accounts: accountVault.getAccounts()
+    });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
 });
 
-app.post('/api/accounts/switch', async (req, res) => {
-  const { accountId, token } = req.body;
-  let acc = accountVault.getAccountById(accountId) || accountVault.accounts.find(a => a.userId === accountId);
-  
-  if (!acc && token) {
-    const cleanToken = String(token).trim();
-    const check = await discordClient.getCurrentUser(cleanToken);
-    if (check.success) {
-      acc = accountVault.addOrUpdateAccount(cleanToken, check.data, check.data.username, true);
+app.delete('/api/accounts/:id', async (req, res) => {
+  const { accountVault, taskManager, gateway } = req.ctx;
+  const deletingActive = accountVault.activeAccountId === req.params.id;
+  await accountVault.removeAccount(req.params.id);
+
+  if (deletingActive) {
+    const nextAcc = accountVault.getActiveAccount();
+    if (nextAcc && nextAcc.token) {
+      const check = await discordClient.getCurrentUser(nextAcc.token);
+      if (check.success) {
+        taskManager.setUser(nextAcc.token, check.data.analytics_token, check.data);
+      } else {
+        taskManager.setUser(null, null, null);
+      }
+    } else {
+      taskManager.setUser(null, null, null);
+      gateway.disconnect();
     }
-  } else if (acc) {
-    acc = accountVault.setActiveAccount(acc.id);
   }
-
-  if (!acc) {
-    return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản!' });
-  }
-
-  const effectiveToken = acc.token || token;
-  if (!effectiveToken) {
-    return res.status(400).json({ success: false, message: 'Tài khoản không có Token.' });
-  }
-
-  taskManager.addLog(`Đang chuyển sang tài khoản @${acc.username}...`, 'INFO');
-  const result = await discordClient.getCurrentUser(effectiveToken);
-  if (!result.success) {
-    return res.status(400).json({ success: false, message: 'Token của tài khoản này đã hết hạn.' });
-  }
-
-  const profile = result.data;
-  taskManager.setUser(effectiveToken, profile.analytics_token, profile);
-  taskManager.addLog(`Đã chuyển đổi sang tài khoản @${profile.username} thành công!`, 'SUCCESS');
 
   res.json({
     success: true,
-    profile: { ...profile, token: effectiveToken },
+    user: taskManager.user.profile,
     accounts: accountVault.getAccounts()
   });
 });
 
-app.delete('/api/accounts/:id', (req, res) => {
-  accountVault.removeAccount(req.params.id);
-  res.json({ success: true, accounts: accountVault.getAccounts() });
-});
-
 // --- PROFILE & IDENTITY MANAGEMENT ---
+
 app.post('/api/profile/update', async (req, res) => {
+  const { taskManager } = req.ctx;
   if (!taskManager.user.token) {
-    return res.status(401).json({ success: false, message: 'Chưa đăng nhập.' });
+    return res.status(401).json({ success: false, message: 'Chưa gắn Discord Token.' });
   }
 
   taskManager.addLog('Đang cập nhật hồ sơ cá nhân trên Discord...', 'INFO');
@@ -248,8 +390,9 @@ app.post('/api/profile/update', async (req, res) => {
 });
 
 app.post('/api/profile/hypesquad', async (req, res) => {
+  const { taskManager } = req.ctx;
   if (!taskManager.user.token) {
-    return res.status(401).json({ success: false, message: 'Chưa đăng nhập.' });
+    return res.status(401).json({ success: false, message: 'Chưa gắn Discord Token.' });
   }
 
   const { houseId } = req.body;
@@ -266,34 +409,36 @@ app.post('/api/profile/hypesquad', async (req, res) => {
 });
 
 // --- RICH PRESENCE STUDIO ---
+
 app.post('/api/presence/spotify', (req, res) => {
-  gateway.setSpotifyPresence(req.body);
+  req.ctx.gateway.setSpotifyPresence(req.body);
   res.json({ success: true });
 });
 
 app.post('/api/presence/streaming', (req, res) => {
-  gateway.setStreamingPresence(req.body);
+  req.ctx.gateway.setStreamingPresence(req.body);
   res.json({ success: true });
 });
 
 app.post('/api/presence/custom', (req, res) => {
-  gateway.setCustomPresence(req.body);
+  req.ctx.gateway.setCustomPresence(req.body);
   res.json({ success: true });
 });
 
 app.post('/api/presence/clear', (req, res) => {
-  gateway.clearPresence();
+  req.ctx.gateway.clearPresence();
   res.json({ success: true });
 });
 
 // --- GATEWAY VOICE PRESENCE (OPCODE 4 JOIN/LEAVE) ---
+
 app.post('/api/gateway/voice/join', (req, res) => {
   try {
     const { guildId, channelId, selfMute, selfDeaf, selfVideo } = req.body;
     if (!channelId) {
       return res.status(400).json({ success: false, message: 'Thiếu channelId!' });
     }
-    const result = gateway.joinVoiceChannel(guildId, channelId, selfMute, selfDeaf, selfVideo);
+    const result = req.ctx.gateway.joinVoiceChannel(guildId, channelId, selfMute, selfDeaf, selfVideo);
     res.json(result);
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });
@@ -303,7 +448,7 @@ app.post('/api/gateway/voice/join', (req, res) => {
 app.post('/api/gateway/voice/leave', (req, res) => {
   try {
     const { guildId } = req.body;
-    const result = gateway.leaveVoiceChannel(guildId);
+    const result = req.ctx.gateway.leaveVoiceChannel(guildId);
     res.json(result);
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });
@@ -311,19 +456,21 @@ app.post('/api/gateway/voice/leave', (req, res) => {
 });
 
 // --- AFK AUTO RESPONDER ---
+
 app.get('/api/auto-responder', (req, res) => {
-  res.json({ success: true, settings: gateway.getAutoResponderSettings() });
+  res.json({ success: true, settings: req.ctx.gateway.getAutoResponderSettings() });
 });
 
 app.post('/api/auto-responder', (req, res) => {
-  gateway.updateAutoResponderSettings(req.body);
-  res.json({ success: true, settings: gateway.getAutoResponderSettings() });
+  req.ctx.gateway.updateAutoResponderSettings(req.body);
+  res.json({ success: true, settings: req.ctx.gateway.getAutoResponderSettings() });
 });
 
 // --- GHOST MESSAGE PURGER ---
+
 app.post('/api/messages/purge-start', async (req, res) => {
   try {
-    const result = await taskManager.startMessagePurge(req.body);
+    const result = await req.ctx.taskManager.startMessagePurge(req.body);
     res.json(result);
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });
@@ -331,58 +478,46 @@ app.post('/api/messages/purge-start', async (req, res) => {
 });
 
 app.post('/api/messages/purge-stop', (req, res) => {
-  taskManager.stopMessagePurge();
+  req.ctx.taskManager.stopMessagePurge();
   res.json({ success: true });
 });
 
 // --- HEADLESS STREAMER & SCREEN SHARE AFK ---
+
 app.get('/api/stream/status', (req, res) => {
-  res.json({ success: true, status: streamService.getStatus() });
+  res.json({ success: true, status: req.ctx.streamService.getStatus() });
 });
 
 app.post('/api/stream/presence', (req, res) => {
   const { gameTitle, gameId } = req.body;
-  const result = streamService.updateStreamPresence(gameTitle || 'VALORANT', gameId || '700136079562375258');
+  const result = req.ctx.streamService.updateStreamPresence(gameTitle || 'VALORANT', gameId || '700136079562375258');
   res.json(result);
 });
 
 app.post('/api/stream/spectate', (req, res) => {
-  const result = streamService.ensureViewerSpectating();
+  const result = req.ctx.streamService.ensureViewerSpectating();
   res.json(result);
 });
 
 app.post('/api/stream/spectator/toggle', (req, res) => {
   const { userId } = req.body;
-  const result = streamService.toggleSpectatorWatching(userId);
+  const result = req.ctx.streamService.toggleSpectatorWatching(userId);
   res.json(result);
 });
 
 app.post('/api/stream/start', async (req, res) => {
   try {
+    const { taskManager, accountVault, streamService } = req.ctx;
     let { streamerToken, viewerToken, guildId, channelId, resolution, fps, mode, gameTitle, gameId } = req.body;
-    
-    // If streamerToken not in body, fallback to taskManager
+
     if (!streamerToken) {
       streamerToken = taskManager.user.token;
     }
 
-    // Auto-initialize server user if streamerToken was passed from client
-    if (streamerToken && (!taskManager.user.token || taskManager.user.token !== streamerToken)) {
-      try {
-        const check = await discordClient.getCurrentUser(streamerToken);
-        if (check.success) {
-          taskManager.setUser(streamerToken, check.data.analytics_token, check.data);
-          accountVault.addOrUpdateAccount(streamerToken, check.data, 'Tài khoản chính', true);
-        }
-      } catch (e) {
-        console.warn('[Stream Start Auto-Login]:', e.message);
-      }
-    }
-
     if (!streamerToken) {
-      return res.status(400).json({ 
-        success: false, 
-        message: 'Chưa có Token tài khoản chính (Streamer). Vui lòng đăng nhập lại!' 
+      return res.status(400).json({
+        success: false,
+        message: 'Chưa có Token tài khoản chính (Streamer). Vui lòng gắn Token Discord trước!'
       });
     }
 
@@ -411,14 +546,16 @@ app.post('/api/stream/start', async (req, res) => {
 });
 
 app.post('/api/stream/stop', (req, res) => {
-  const result = streamService.stopStream();
+  const result = req.ctx.streamService.stopStream();
   res.json(result);
 });
 
 // --- FRIENDS & RELATIONSHIPS ---
+
 app.get('/api/friends', async (req, res) => {
+  const { taskManager } = req.ctx;
   if (!taskManager.user.token) {
-    return res.status(401).json({ success: false, message: 'Chưa đăng nhập.' });
+    return res.status(401).json({ success: false, message: 'Chưa gắn Discord Token.' });
   }
   const result = await discordClient.getRelationships(taskManager.user.token);
   res.json(result);
@@ -430,7 +567,7 @@ app.post('/api/friends/remove-batch', async (req, res) => {
     if (!Array.isArray(userIds) || userIds.length === 0) {
       return res.status(400).json({ success: false, message: 'Danh sách người dùng không hợp lệ.' });
     }
-    const result = await taskManager.batchRemoveRelationships(userIds, delayMs);
+    const result = await req.ctx.taskManager.batchRemoveRelationships(userIds, delayMs);
     res.json(result);
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });
@@ -438,9 +575,11 @@ app.post('/api/friends/remove-batch', async (req, res) => {
 });
 
 // --- SERVERS & GUILDS ---
+
 app.get('/api/servers', async (req, res) => {
+  const { taskManager } = req.ctx;
   if (!taskManager.user.token) {
-    return res.status(401).json({ success: false, message: 'Chưa đăng nhập.' });
+    return res.status(401).json({ success: false, message: 'Chưa gắn Discord Token.' });
   }
   const result = await discordClient.getGuilds(taskManager.user.token);
   res.json(result);
@@ -452,7 +591,7 @@ app.post('/api/servers/leave-batch', async (req, res) => {
     if (!Array.isArray(guildIds) || guildIds.length === 0) {
       return res.status(400).json({ success: false, message: 'Danh sách Server không hợp lệ.' });
     }
-    const result = await taskManager.batchLeaveGuilds(guildIds, delayMs);
+    const result = await req.ctx.taskManager.batchLeaveGuilds(guildIds, delayMs);
     res.json(result);
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });
@@ -460,25 +599,29 @@ app.post('/api/servers/leave-batch', async (req, res) => {
 });
 
 // --- SECURITY & DEVICE SESSIONS ---
+
 app.get('/api/security/sessions', async (req, res) => {
+  const { taskManager } = req.ctx;
   if (!taskManager.user.token) {
-    return res.status(401).json({ success: false, message: 'Chưa đăng nhập.' });
+    return res.status(401).json({ success: false, message: 'Chưa gắn Discord Token.' });
   }
   const result = await discordClient.getAuthSessions(taskManager.user.token);
   res.json(result);
 });
 
 app.get('/api/security/oauth', async (req, res) => {
+  const { taskManager } = req.ctx;
   if (!taskManager.user.token) {
-    return res.status(401).json({ success: false, message: 'Chưa đăng nhập.' });
+    return res.status(401).json({ success: false, message: 'Chưa gắn Discord Token.' });
   }
   const result = await discordClient.getOAuthTokens(taskManager.user.token);
   res.json(result);
 });
 
 app.post('/api/security/revoke-oauth', async (req, res) => {
+  const { taskManager } = req.ctx;
   if (!taskManager.user.token) {
-    return res.status(401).json({ success: false, message: 'Chưa đăng nhập.' });
+    return res.status(401).json({ success: false, message: 'Chưa gắn Discord Token.' });
   }
   const { tokenId } = req.body;
   const result = await discordClient.revokeOAuthToken(taskManager.user.token, tokenId);
@@ -489,6 +632,7 @@ app.post('/api/security/revoke-oauth', async (req, res) => {
 });
 
 // --- DETECTABLES / GAMES ---
+
 app.get('/api/games', (req, res) => {
   const { q, limit } = req.query;
   if (q) {
@@ -508,28 +652,12 @@ app.use('/api/quests', (req, res) => {
   });
 });
 
-// Helper to auto-resolve and initialize user session from request token
-async function resolveUserSession(req) {
-  const userToken = req.headers.authorization?.replace(/^Bearer\s+/i, '').trim() || req.body?.token?.trim();
-  if (userToken && (!taskManager.user.token || taskManager.user.token !== userToken)) {
-    try {
-      const check = await discordClient.getCurrentUser(userToken);
-      if (check.success) {
-        taskManager.setUser(userToken, check.data.analytics_token, check.data);
-        accountVault.addOrUpdateAccount(userToken, check.data, 'Tài khoản chính', true);
-      }
-    } catch (e) {
-      console.warn('[Auto-User Session]:', e.message);
-    }
-  }
-}
-
 // --- GAME DIVERSITY BOOSTER ---
+
 app.post('/api/diversity/start', async (req, res) => {
   try {
-    await resolveUserSession(req);
     const { targetCount, delayMs, jitterMs } = req.body;
-    const result = await taskManager.startDiversity({
+    const result = await req.ctx.taskManager.startDiversity({
       targetCount: parseInt(targetCount) || 100,
       delayMs: parseInt(delayMs) || 1200,
       jitterMs: parseInt(jitterMs) || 500
@@ -541,25 +669,24 @@ app.post('/api/diversity/start', async (req, res) => {
 });
 
 app.post('/api/diversity/pause', (req, res) => {
-  taskManager.pauseDiversity();
+  req.ctx.taskManager.pauseDiversity();
   res.json({ success: true });
 });
 
 app.post('/api/diversity/resume', (req, res) => {
-  taskManager.resumeDiversity();
+  req.ctx.taskManager.resumeDiversity();
   res.json({ success: true });
 });
 
 app.post('/api/diversity/stop', (req, res) => {
-  taskManager.stopDiversity();
+  req.ctx.taskManager.stopDiversity();
   res.json({ success: true });
 });
 
 app.post('/api/diversity/turbo-inject', async (req, res) => {
   try {
-    await resolveUserSession(req);
     const { targetCount } = req.body;
-    const result = await taskManager.turboInjectDiversity({
+    const result = await req.ctx.taskManager.turboInjectDiversity({
       targetCount: parseInt(targetCount) || 100
     });
     res.json(result);
@@ -569,17 +696,17 @@ app.post('/api/diversity/turbo-inject', async (req, res) => {
 });
 
 // --- PLAYTIME HOURS BOOSTER ---
+
 app.get('/api/playtime/multi-games', (req, res) => {
   const count = Math.min(Math.max(parseInt(req.query.count) || 30, 2), 40);
-  const games = taskManager.getMultiGameList(count);
+  const games = req.ctx.taskManager.getMultiGameList(count);
   res.json({ success: true, games, count: games.length });
 });
 
 app.post('/api/playtime/start', async (req, res) => {
   try {
-    await resolveUserSession(req);
     const { mode, gameCount, gameId, gameName, executable, intervalSec, targetHours, speedMultiplier, autoHourlyInject, autoInjectHours } = req.body;
-    const result = await taskManager.startPlaytime({
+    const result = await req.ctx.taskManager.startPlaytime({
       mode,
       gameCount,
       gameId,
@@ -599,15 +726,14 @@ app.post('/api/playtime/start', async (req, res) => {
 
 app.post('/api/playtime/auto-inject-settings', (req, res) => {
   const { enabled, hours } = req.body;
-  const result = taskManager.updateAutoInjectSettings({ enabled, hours });
+  const result = req.ctx.taskManager.updateAutoInjectSettings({ enabled, hours });
   res.json(result);
 });
 
 app.post('/api/playtime/turbo-inject', async (req, res) => {
   try {
-    await resolveUserSession(req);
     const { mode, gameCount, gameId, gameName, executable, hoursToAdd } = req.body;
-    const result = await taskManager.turboInjectPlaytime({
+    const result = await req.ctx.taskManager.turboInjectPlaytime({
       mode,
       gameCount,
       gameId,
@@ -622,30 +748,30 @@ app.post('/api/playtime/turbo-inject', async (req, res) => {
 });
 
 app.post('/api/playtime/stop', (req, res) => {
-  taskManager.stopPlaytime();
+  req.ctx.taskManager.stopPlaytime();
   res.json({ success: true });
 });
 
 // --- LOGS ---
+
 app.post('/api/logs/clear', (req, res) => {
-  taskManager.clearLogs();
+  req.ctx.taskManager.clearLogs();
   res.json({ success: true });
 });
 
-// --- STEAM 24/7 PLAYTIME BOOSTER API ---
+// --- STEAM 24/7 PLAYTIME BOOSTER API (PER WEB USER) ---
+
 app.get('/api/steam/status', (req, res) => {
-  res.json(steamBooster.getStatus());
+  res.json(req.ctx.steamBooster.getStatus());
 });
 
 app.post('/api/steam/guard', (req, res) => {
   const { code } = req.body;
-  const result = steamBooster.submitGuardCode(code);
-  res.json(result);
+  res.json(req.ctx.steamBooster.submitGuardCode(code));
 });
 
 app.post('/api/steam/reconnect', (req, res) => {
-  const result = steamBooster.reconnect();
-  res.json(result);
+  res.json(req.ctx.steamBooster.reconnect());
 });
 
 app.post('/api/steam/config', (req, res) => {
@@ -653,15 +779,14 @@ app.post('/api/steam/config', (req, res) => {
   if (!username || !password) {
     return res.status(400).json({ success: false, message: 'Vui lòng cung cấp cả tài khoản và mật khẩu Steam.' });
   }
-  steamBooster.saveConfig(username, password);
-  steamBooster.attemptLogin();
-  res.json({ success: true, message: 'Đã lưu cấu hình tài khoản Steam và đang kết nối...' });
+  req.ctx.steamBooster.saveConfig(username, password);
+  req.ctx.steamBooster.attemptLogin();
+  res.json({ success: true, message: 'Đã lưu cấu hình tài khoản Steam vào tài khoản web và đang kết nối...' });
 });
 
-// --- STEAM QR CODE AUTHENTICATION (STEAM MOBILE APP) ---
 app.post('/api/steam/qr/start', async (req, res) => {
   try {
-    const result = await steamBooster.startQrLogin();
+    const result = await req.ctx.steamBooster.startQrLogin();
     res.json(result);
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -669,80 +794,200 @@ app.post('/api/steam/qr/start', async (req, res) => {
 });
 
 app.get('/api/steam/qr/status', (req, res) => {
-  res.json(steamBooster.getQrStatus());
+  res.json(req.ctx.steamBooster.getQrStatus());
 });
 
 app.post('/api/steam/qr/cancel', (req, res) => {
-  res.json(steamBooster.cancelQrLogin());
+  res.json(req.ctx.steamBooster.cancelQrLogin());
 });
 
-// --- STEAM BOT RUNTIME CONTROLS (BẬT / TẮT) ---
 app.post('/api/steam/start', (req, res) => {
-  res.json(steamBooster.startBot());
+  res.json(req.ctx.steamBooster.startBot());
 });
 
 app.post('/api/steam/stop', (req, res) => {
-  res.json(steamBooster.stopBot());
+  res.json(req.ctx.steamBooster.stopBot());
 });
 
 app.post('/api/steam/toggle', (req, res) => {
-  res.json(steamBooster.toggleBot());
+  res.json(req.ctx.steamBooster.toggleBot());
 });
 
-// --- STEAM ACCOUNTS VAULT PERSISTENCE ---
 app.get('/api/steam/accounts', (req, res) => {
-  res.json(steamBooster.getSavedAccounts());
+  res.json(req.ctx.steamBooster.getSavedAccounts());
 });
 
 app.post('/api/steam/accounts/switch', (req, res) => {
-  res.json(steamBooster.switchAccount(req.body.id));
+  res.json(req.ctx.steamBooster.switchAccount(req.body.id));
 });
 
 app.post('/api/steam/accounts/delete', (req, res) => {
-  res.json(steamBooster.deleteSavedAccount(req.body.id));
+  res.json(req.ctx.steamBooster.deleteSavedAccount(req.body.id));
 });
 
-// --- CLOUD HEALTH CHECK & UPTIME MONITORING ---
-app.get('/health', (req, res) => {
-  res.json({
-    status: 'healthy',
-    uptime: Math.floor(process.uptime()),
-    timestamp: new Date().toISOString(),
-    steam: steamBooster.getStatus()
-  });
-});
+// --- ADMIN PANEL ENDPOINTS (/api/admin/*) ---
 
-app.get('/ping', (req, res) => {
-  res.send('pong');
-});
+app.get('/api/admin/overview', requireAdmin, async (req, res) => {
+  try {
+    const config = await storage.getConfig();
+    const users = await storage.listUsers();
+    const userDtos = users.map(u => {
+      const ctx = contextManager.getExistingContext(u.id);
+      return {
+        ...authService.sanitizeUser(u),
+        isPlayingAfk: ctx ? ctx.taskManager.playtimeTask.status === 'running' : false,
+        isStreaming: ctx ? Boolean(ctx.streamService.state.running) : false
+      };
+    });
 
-// Start initialization & server
-async function start() {
-  console.log('--- KHỞI ĐỘNG DISCORD ACCOUNT MANAGER & AUTOMATION SUITE v4.0.0 PRO ---');
-  await detectables.init();
-
-  // Khởi động Steam 24/7 Booster
-  console.log('[SteamBooster] Đang khởi tạo hệ thống cày 32 games Steam Cloud 24/7...');
-  steamBooster.init();
-
-  // Auto-login active account if exists
-  const activeAcc = accountVault.getActiveAccount();
-  if (activeAcc && activeAcc.token) {
-    try {
-      console.log(`[Vault] Tự động nạp tài khoản: @${activeAcc.username}...`);
-      const meRes = await discordClient.getCurrentUser(activeAcc.token);
-      if (meRes.success) {
-        taskManager.setUser(activeAcc.token, meRes.data.analytics_token, meRes.data);
-        console.log(`[Vault] Đã nạp thành công tài khoản @${meRes.data.username}`);
-      }
-    } catch (e) {
-      console.warn('[Vault] Auto-login error:', e.message);
-    }
+    res.json({
+      success: true,
+      storageMode: storage.mode,
+      pgError: storage.pgError || null,
+      config,
+      runtimeStats: contextManager.getStats(),
+      users: userDtos
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
   }
+});
+
+app.post('/api/admin/config', requireAdmin, async (req, res) => {
+  try {
+    const { allowRegistration, requireInviteCode, inviteCode } = req.body;
+    const updated = await storage.updateConfig({
+      ...(allowRegistration !== undefined ? { allowRegistration: Boolean(allowRegistration) } : {}),
+      ...(requireInviteCode !== undefined ? { requireInviteCode: Boolean(requireInviteCode) } : {}),
+      ...(inviteCode !== undefined ? { inviteCode: String(inviteCode).trim() } : {})
+    });
+    res.json({ success: true, config: updated });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/admin/users', requireAdmin, async (req, res) => {
+  try {
+    const { username, password, displayName, role } = req.body;
+    const cleanUsername = String(username || '').trim().toLowerCase();
+    if (!/^[a-z0-9_.-]{3,32}$/.test(cleanUsername)) {
+      return res.status(400).json({ success: false, message: 'Username phải dài 3-32 ký tự (chữ thường, số, ., _, -).' });
+    }
+    if (!password || String(password).length < 6) {
+      return res.status(400).json({ success: false, message: 'Mật khẩu phải từ 6 ký tự trở lên.' });
+    }
+    const existing = await storage.getUserByUsername(cleanUsername);
+    if (existing) {
+      return res.status(400).json({ success: false, message: `Tài khoản "${cleanUsername}" đã tồn tại.` });
+    }
+    const created = await storage.createUser({
+      username: cleanUsername,
+      displayName: (displayName || cleanUsername).trim(),
+      passwordHash: authService.hashPassword(password),
+      role: role === 'admin' ? 'admin' : 'user'
+    });
+    res.json({ success: true, user: authService.sanitizeUser(created) });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+});
+
+app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
+  try {
+    const targetId = req.params.id;
+    const target = await storage.getUserById(targetId);
+    if (!target) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy người dùng.' });
+    }
+
+    const { disabled, role, newPassword, displayName } = req.body;
+    if (targetId === req.webUser.id && (disabled === true || (role && role !== 'admin'))) {
+      return res.status(400).json({ success: false, message: 'Không thể tự khóa hoặc hạ quyền chính tài khoản Admin đang đăng nhập!' });
+    }
+
+    const updates = {};
+    if (disabled !== undefined) updates.disabled = Boolean(disabled);
+    if (role === 'admin' || role === 'user') updates.role = role;
+    if (displayName !== undefined) updates.displayName = String(displayName).trim();
+    if (newPassword) {
+      if (String(newPassword).length < 6) {
+        return res.status(400).json({ success: false, message: 'Mật khẩu mới phải từ 6 ký tự.' });
+      }
+      updates.passwordHash = authService.hashPassword(newPassword);
+      updates.tokenVersion = (target.tokenVersion || 1) + 1;
+    } else if (disabled === true) {
+      updates.tokenVersion = (target.tokenVersion || 1) + 1;
+    }
+
+    const updated = await storage.updateUser(targetId, updates);
+    if (updated.disabled) {
+      contextManager.destroyContext(targetId);
+    }
+
+    res.json({ success: true, user: authService.sanitizeUser(updated) });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.delete('/api/admin/users/:id', requireAdmin, async (req, res) => {
+  try {
+    const targetId = req.params.id;
+    if (targetId === req.webUser.id) {
+      return res.status(400).json({ success: false, message: 'Không thể tự xóa tài khoản Admin của chính mình!' });
+    }
+    contextManager.destroyContext(targetId);
+    await storage.deleteUser(targetId);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.get('/api/admin/backup', requireAdmin, async (req, res) => {
+  try {
+    const backup = await storage.exportBackup();
+    const dateStr = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Disposition', `attachment; filename="mission-control-backup-${dateStr}.json"`);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.send(JSON.stringify(backup, null, 2));
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/admin/restore', requireAdmin, async (req, res) => {
+  try {
+    const result = await storage.importBackup(req.body);
+    // Reload active contexts after restore
+    for (const user of await storage.listUsers()) {
+      contextManager.destroyContext(user.id);
+    }
+    await contextManager.restoreBackgroundContextsOnBoot();
+    res.json({
+      success: true,
+      message: `Đã khôi phục thành công ${result.importedCount} tài khoản web và kho Token!`,
+      ...result
+    });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+});
+
+// --- SERVER STARTUP ---
+
+async function start() {
+  console.log('--- KHỞI ĐỘNG DISCORD ACCOUNT MANAGER & AUTOMATION SUITE v4.1.0 PRO (MULTI-USER) ---');
+  await storage.init();
+  await authService.bootstrapAdminFromEnv();
+  await detectables.init();
+  await contextManager.restoreBackgroundContextsOnBoot();
 
   app.listen(PORT, () => {
     console.log(`\n================================================================`);
-    console.log(`[DISCORD SUITE v4.0.0 PRO] Mission Control Dashboard: http://localhost:${PORT}`);
+    console.log(`[DISCORD SUITE v4.1.0 PRO] Multi-User Dashboard: http://localhost:${PORT}`);
+    console.log(`[STORAGE ENGINE] Mode: ${storage.mode.toUpperCase()}`);
     console.log(`================================================================\n`);
   });
 }

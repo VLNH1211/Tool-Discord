@@ -695,4 +695,4 @@ class StreamService {
   }
 }
 
-module.exports = new StreamService();
+module.exports = StreamService;

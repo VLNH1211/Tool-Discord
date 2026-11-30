@@ -6,6 +6,9 @@ package-lock.json
 data/accounts.json
 data/steam_config.json
 data/steam_vault.json
+data/web_database.json
+data/web_database.json.tmp
+data/.auth_secret
 
 # Cache and generated media files
 data/detectables_cache.json

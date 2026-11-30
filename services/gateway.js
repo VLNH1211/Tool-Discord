@@ -485,4 +485,4 @@ class DiscordGatewayManager {
   }
 }
 
-module.exports = new DiscordGatewayManager();
+module.exports = DiscordGatewayManager;
