@@ -40,6 +40,10 @@ class UserContext {
         this.taskManager.addLog(log.message, (log.type || 'INFO').toUpperCase());
       }
     };
+    this.streamService.onLog = (message, type = 'info') => {
+      const level = type === 'error' ? 'ERROR' : type === 'warn' ? 'WARN' : 'INFO';
+      this.taskManager.addLog(message, level);
+    };
 
     this.gateway.onAuthFailure = async (failedToken, reasonStr) => {
       const matched = this.accountVault.accounts.find(a => a.token === failedToken) || this.accountVault.getActiveAccount();

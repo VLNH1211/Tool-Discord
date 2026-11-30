@@ -637,6 +637,18 @@ class DaveVoiceConnection extends EventEmitter {
     this.audioFramesSent = 0;
     this.videoFramesSent = 0;
     this.udpPacketsSent = 0;
+
+    this.connectStartedAt = 0;
+    this.stage = 'init';
+    this.trace = [];
+  }
+
+  _markStage(stage) {
+    this.stage = stage;
+    const elapsed = this.connectStartedAt ? Date.now() - this.connectStartedAt : 0;
+    const entry = `${stage}@${elapsed}ms`;
+    this.trace.push(entry);
+    if (this.trace.length > 20) this.trace.shift();
   }
 
   getStatus() {
@@ -664,6 +676,10 @@ class DaveVoiceConnection extends EventEmitter {
         return reject(new Error(`[${this.label}] Connection already destroyed`));
       }
 
+      this.connectStartedAt = Date.now();
+      this.trace = [];
+      this._markStage('connect_start');
+
       let settled = false;
       const doneResolve = (val) => {
         if (settled) return;
@@ -679,7 +695,12 @@ class DaveVoiceConnection extends EventEmitter {
       };
 
       const timer = setTimeout(() => {
-        doneReject(new Error(`[${this.label}] Timeout (${timeoutMs}ms) khi kết nối Voice v8 / UDP / AEAD`));
+        const wsReadyState = this.ws ? this.ws.readyState : 'none';
+        doneReject(
+          new Error(
+            `[${this.label}] Timeout (${timeoutMs}ms) tại bước [${this.stage}] (ws=${wsReadyState}, trace=${this.trace.join(' -> ')})`
+          )
+        );
       }, timeoutMs);
 
       this.once('ready', () => doneResolve(this.getStatus()));
@@ -699,6 +720,7 @@ class DaveVoiceConnection extends EventEmitter {
     }
 
     const wsUrl = `wss://${this.endpoint}/?v=8`;
+    this._markStage(isResume ? 'ws_resuming' : 'ws_opening');
     this.logger(`[${this.label}] Đang mở Voice Gateway v8: ${wsUrl}`);
     const ws = new WebSocket(wsUrl);
     this.ws = ws;
@@ -706,6 +728,7 @@ class DaveVoiceConnection extends EventEmitter {
     ws.on('open', () => {
       if (this.destroyed) return;
       if (isResume) {
+        this._markStage('ws_open_resuming');
         this._sendJson(VoiceOpcodes.Resume, {
           server_id: this.serverId,
           session_id: this.sessionId,
@@ -713,16 +736,19 @@ class DaveVoiceConnection extends EventEmitter {
           seq_ack: this.lastSeq,
         });
       } else {
+        this._markStage('ws_open_identifying');
         const identify = {
           server_id: this.serverId,
           user_id: this.userId,
           session_id: this.sessionId,
           token: this.token,
           max_dave_protocol_version: getMaxDaveProtocolVersion(),
-          video: this.enableVideo || this.isViewer,
         };
         if (this.kind === 'stream' && this.channelId) {
           identify.channel_id = this.channelId;
+        }
+        if (this.enableVideo || this.isViewer) {
+          identify.video = true;
         }
         if (this.enableVideo && !this.isViewer) {
           identify.streams = [
@@ -733,6 +759,7 @@ class DaveVoiceConnection extends EventEmitter {
             },
           ];
         }
+        this.logger(`[${this.label}] Voice WS đã mở -> gửi Identify (dave_v=${identify.max_dave_protocol_version}, video=${Boolean(identify.video)})`);
         this._sendJson(VoiceOpcodes.Identify, identify);
       }
     });
@@ -839,6 +866,7 @@ class DaveVoiceConnection extends EventEmitter {
 
     switch (op) {
       case VoiceOpcodes.Hello: {
+        this._markStage('ws_hello');
         this._startHeartbeat(d.heartbeat_interval);
         break;
       }
@@ -850,6 +878,7 @@ class DaveVoiceConnection extends EventEmitter {
         break;
       }
       case VoiceOpcodes.Ready: {
+        this._markStage('ws_ready');
         this.audioSsrc = d.ssrc;
         this.remoteIp = d.ip;
         this.remotePort = d.port;
@@ -882,6 +911,7 @@ class DaveVoiceConnection extends EventEmitter {
         break;
       }
       case VoiceOpcodes.SessionDescription: {
+        this._markStage('session_desc_ok');
         this.encryptionMode = d.mode;
         this.secretKey = Uint8Array.from(d.secret_key || []);
         this.daveProtocolVersion = Number(d.dave_protocol_version || 0);
@@ -895,6 +925,7 @@ class DaveVoiceConnection extends EventEmitter {
 
         this._initDave(this.daveProtocolVersion);
         this.ready = true;
+        this._markStage('ready');
 
         if (this.enableVideo && !this.isViewer) {
           this.setVideoState(true, 1280, 720, 30, 2500000);
@@ -1048,6 +1079,7 @@ class DaveVoiceConnection extends EventEmitter {
   _performUdpHandshake(chosenMode) {
     return new Promise((resolve, reject) => {
       this._closeUdp();
+      this._markStage('udp_creating');
       const socket = dgram.createSocket('udp4');
       this.udp = socket;
 
@@ -1060,8 +1092,12 @@ class DaveVoiceConnection extends EventEmitter {
       };
 
       const timeout = setTimeout(() => {
-        fail(new Error('UDP IP Discovery timeout (mạng/firewall có thể đang chặn UDP outbound tới Discord RTC)'));
-      }, 8000);
+        fail(
+          new Error(
+            `UDP IP Discovery timeout sau 5000ms tới ${this.remoteIp}:${this.remotePort} (bước: ${this.stage}; mạng/Render có thể đang chặn UDP outbound)`
+          )
+        );
+      }, 5000);
 
       socket.on('error', (err) => fail(err));
 
@@ -1079,13 +1115,22 @@ class DaveVoiceConnection extends EventEmitter {
 
         this.localIp = ip;
         this.localPort = port;
+        this._markStage('udp_discovery_ok');
         this.logger(`[${this.label}] UDP IP Discovery thành công: ${ip}:${port}`);
 
-        const codecs = [
-          { name: 'opus', type: 'audio', priority: 1000, payload_type: RTP_OPUS_PAYLOAD_TYPE, encode: true, decode: true },
-        ];
+        const selectPayload = {
+          protocol: 'udp',
+          data: {
+            address: ip,
+            port,
+            mode: chosenMode,
+          },
+        };
+
         if (this.enableVideo || this.isViewer) {
-          codecs.push(
+          selectPayload.rtc_connection_id = this.rtcConnectionId;
+          selectPayload.codecs = [
+            { name: 'opus', type: 'audio', priority: 1000, payload_type: RTP_OPUS_PAYLOAD_TYPE, encode: true, decode: true },
             {
               name: 'H264',
               type: 'video',
@@ -1103,20 +1148,12 @@ class DaveVoiceConnection extends EventEmitter {
               rtx_payload_type: RTP_VP8_RTX_PAYLOAD_TYPE,
               encode: false,
               decode: true,
-            }
-          );
+            },
+          ];
         }
 
-        this._sendJson(VoiceOpcodes.SelectProtocol, {
-          protocol: 'udp',
-          data: {
-            address: ip,
-            port,
-            mode: chosenMode,
-          },
-          rtc_connection_id: this.rtcConnectionId,
-          codecs,
-        });
+        this._markStage('select_protocol_sent');
+        this._sendJson(VoiceOpcodes.SelectProtocol, selectPayload);
 
         const kaBuf = Buffer.alloc(8);
         const sendKeepAlive = () => {
@@ -1134,13 +1171,20 @@ class DaveVoiceConnection extends EventEmitter {
 
       socket.on('message', onDiscovery);
 
-      const req = Buffer.alloc(74);
-      req.writeUInt16BE(1, 0);
-      req.writeUInt16BE(70, 2);
-      req.writeUInt32BE(this.audioSsrc >>> 0, 4);
-      socket.send(req, this.remotePort, this.remoteIp, (err) => {
-        if (err) fail(err);
+      socket.once('listening', () => {
+        if (this.destroyed || settled) return;
+        const req = Buffer.alloc(74);
+        req.writeUInt16BE(1, 0);
+        req.writeUInt16BE(70, 2);
+        req.writeUInt32BE(this.audioSsrc >>> 0, 4);
+        this._markStage('udp_discovery_sent');
+        this.logger(`[${this.label}] Đang gửi UDP IP Discovery tới ${this.remoteIp}:${this.remotePort}...`);
+        socket.send(req, this.remotePort, this.remoteIp, (err) => {
+          if (err) fail(err);
+        });
       });
+
+      socket.bind(0);
     });
   }
 

@@ -2344,7 +2344,7 @@ class App {
 
     if (loopInfo) {
       if (status.lastError) {
-        loopInfo.className = 'text-[11px] text-rose-400 mt-1 font-mono';
+        loopInfo.className = 'text-[11px] text-rose-400 mt-1 font-mono break-words';
         loopInfo.textContent = status.lastError;
       } else if (status.running) {
         loopInfo.className = 'text-[11px] text-emerald-300 mt-1 font-mono';
