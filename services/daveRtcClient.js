@@ -719,10 +719,16 @@ class DaveVoiceConnection extends EventEmitter {
       } catch {}
     }
 
-    const wsUrl = `wss://${this.endpoint}/?v=8`;
+    const wsUrl = `wss://${this.endpoint}/?v=8&encoding=json`;
     this._markStage(isResume ? 'ws_resuming' : 'ws_opening');
     this.logger(`[${this.label}] Đang mở Voice Gateway v8: ${wsUrl}`);
-    const ws = new WebSocket(wsUrl);
+    const ws = new WebSocket(wsUrl, {
+      headers: {
+        Origin: 'https://discord.com',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/1.0.9168 Chrome/128.0.6613.186 Electron/32.2.2 Safari/537.36',
+      },
+    });
     this.ws = ws;
 
     ws.on('open', () => {
@@ -744,7 +750,7 @@ class DaveVoiceConnection extends EventEmitter {
           token: this.token,
           max_dave_protocol_version: getMaxDaveProtocolVersion(),
         };
-        if (this.kind === 'stream' && this.channelId) {
+        if (this.channelId) {
           identify.channel_id = this.channelId;
         }
         if (this.enableVideo || this.isViewer) {
@@ -759,7 +765,10 @@ class DaveVoiceConnection extends EventEmitter {
             },
           ];
         }
-        this.logger(`[${this.label}] Voice WS đã mở -> gửi Identify (dave_v=${identify.max_dave_protocol_version}, video=${Boolean(identify.video)})`);
+        const sessPreview = this.sessionId ? `${String(this.sessionId).slice(0, 8)}...` : 'none';
+        this.logger(
+          `[${this.label}] Voice WS đã mở -> gửi Identify (srv=${this.serverId}, ch=${this.channelId || 'none'}, sess=${sessPreview}, dave_v=${identify.max_dave_protocol_version}, video=${Boolean(identify.video)})`
+        );
         this._sendJson(VoiceOpcodes.Identify, identify);
       }
     });

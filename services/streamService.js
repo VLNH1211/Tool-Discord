@@ -357,48 +357,72 @@ class StreamService {
         watching: true,
       });
 
-      // 2. Attach Main Gateway RAW listener for Voice/Stream signaling
-      const signaling = this._attachStreamerRawListener(streamerUser.id);
+      // 2-4. Join Voice Channel + Parent Voice RTC (with clean 4006 session-reset retry once)
+      const shardSessionId = this.streamerClient.ws?.shards?.first()?.sessionId || null;
+      this.log(`Gateway Shard Session: ${shardSessionId ? shardSessionId.slice(0, 8) + '...' : 'unknown'}`);
+      let signaling = null;
 
-      // 3. Join Voice Channel (op 4) -> wait for VOICE_STATE_UPDATE + VOICE_SERVER_UPDATE
-      this.log(`Đang kết nối Kênh thoại ${this.channelName} (${cleanChannelId})...`);
-      this.streamerClient.ws.broadcast({
-        op: 4,
-        d: {
-          guild_id: this.guildId,
-          channel_id: cleanChannelId,
-          self_mute: false,
-          self_deaf: false,
-          self_video: false,
-          self_stream: true,
-        },
-      });
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        if (attempt === 2) {
+          this.log('⚠️ Voice WS trả về 4006 -> đang xả phiên thoại cũ (channel_id=null) và thử kết nối lại sạch sẽ...', 'warn');
+          if (this.voiceRtc) {
+            try { this.voiceRtc.destroy(); } catch {}
+            this.voiceRtc = null;
+          }
+          this.streamerClient.ws.broadcast({
+            op: 4,
+            d: { guild_id: this.guildId, channel_id: null, self_mute: false, self_deaf: false, self_video: false },
+          });
+          await sleep(700);
+        }
 
-      const { sessionId, voiceServer } = await signaling.waitForVoice(15000);
-      this.streamerSessionId = sessionId;
-      this.streamerVoiceServer = voiceServer;
+        signaling = this._attachStreamerRawListener(streamerUser.id, shardSessionId);
+        this.log(`Đang kết nối Kênh thoại ${this.channelName} (${cleanChannelId})${attempt > 1 ? ` [Lần ${attempt}]` : ''}...`);
+        this.streamerClient.ws.broadcast({
+          op: 4,
+          d: {
+            guild_id: this.guildId,
+            channel_id: cleanChannelId,
+            self_mute: false,
+            self_deaf: false,
+            self_video: false,
+          },
+        });
 
-      // 4. Connect Parent Voice RTC (Voice Gateway v8 + AEAD + DAVE MLS)
-      this.voiceRtc = new DaveVoiceConnection({
-        kind: 'voice',
-        label: 'VOICE-MAIN',
-        userId: streamerUser.id,
-        serverId: this.guildId,
-        channelId: cleanChannelId,
-        daveGroupId: cleanChannelId,
-        sessionId,
-        token: voiceServer.token,
-        endpoint: voiceServer.endpoint,
-        enableVideo: false,
-        logger: (msg) => this.log(msg),
-      });
-      this.voiceRtc.on('daveReady', () => this.emitStatus());
-      this.voiceRtc.on('close', ({ code, reason }) => {
-        this.log(`Parent Voice RTC ngắt kết nối (code=${code} ${reason})`, 'error');
-        this.emitStatus();
-      });
+        const { sessionId, voiceServer } = await signaling.waitForVoice(15000);
+        this.streamerSessionId = sessionId;
+        this.streamerVoiceServer = voiceServer;
 
-      await this.voiceRtc.connect(15000);
+        this.voiceRtc = new DaveVoiceConnection({
+          kind: 'voice',
+          label: 'VOICE-MAIN',
+          userId: streamerUser.id,
+          serverId: this.guildId,
+          channelId: cleanChannelId,
+          daveGroupId: cleanChannelId,
+          sessionId,
+          token: voiceServer.token,
+          endpoint: voiceServer.endpoint,
+          enableVideo: false,
+          logger: (msg) => this.log(msg),
+        });
+        this.voiceRtc.on('daveReady', () => this.emitStatus());
+        this.voiceRtc.on('close', ({ code, reason }) => {
+          this.log(`Parent Voice RTC ngắt kết nối (code=${code} ${reason})`, 'error');
+          this.emitStatus();
+        });
+
+        try {
+          await this.voiceRtc.connect(15000);
+          break;
+        } catch (connErr) {
+          if (attempt === 1 && String(connErr.message || '').includes('4006')) {
+            continue;
+          }
+          throw connErr;
+        }
+      }
+
       this.log(`Parent Voice RTC đã sẵn sàng (mode=${this.voiceRtc.encryptionMode}, dave_v=${this.voiceRtc.daveProtocolVersion})`);
       this.emitStatus();
 
@@ -439,7 +463,7 @@ class StreamService {
         serverId: rtcServerId,
         channelId: streamCreate.rtc_channel_id || cleanChannelId,
         daveGroupId: streamDaveGroupId,
-        sessionId,
+        sessionId: this.streamerSessionId,
         token: streamServer.token,
         endpoint: streamServer.endpoint,
         enableVideo: true,
@@ -509,7 +533,7 @@ class StreamService {
     }
   }
 
-  _attachStreamerRawListener(streamerUserId) {
+  _attachStreamerRawListener(streamerUserId, shardSessionId = null) {
     let resolveVoice;
     let resolveStream;
     let voiceResolved = false;
@@ -542,9 +566,18 @@ class StreamService {
       const d = packet.d;
 
       if (packet.t === 'VOICE_STATE_UPDATE' && d.guild_id === this.guildId) {
-        if (d.user_id === streamerUserId && d.session_id) {
-          this.streamerSessionId = d.session_id;
-          tryResolveVoice();
+        if (d.user_id === streamerUserId) {
+          const sessPreview = d.session_id ? `${d.session_id.slice(0, 8)}...` : 'none';
+          const sameShard = !shardSessionId || !d.session_id || d.session_id === shardSessionId;
+          this.log(
+            `[GW] VOICE_STATE_UPDATE ch=${d.channel_id || 'null'}, sess=${sessPreview}, matchShard=${sameShard}, selfStream=${Boolean(d.self_stream)}`
+          );
+          if (d.channel_id === this.channelId && d.session_id && sameShard) {
+            this.streamerSessionId = d.session_id;
+            tryResolveVoice();
+          } else if (voiceResolved && !d.channel_id) {
+            this.log('⚠️ Discord vừa rời/kết thúc trạng thái kênh thoại trên Main Gateway (channel_id=null)!', 'warn');
+          }
         }
         // Track spectators joining/leaving this voice channel
         if (d.user_id !== streamerUserId) {
@@ -565,6 +598,7 @@ class StreamService {
           }
         }
       } else if (packet.t === 'VOICE_SERVER_UPDATE' && d.guild_id === this.guildId) {
+        this.log(`[GW] VOICE_SERVER_UPDATE ep=${d.endpoint || 'none'}, hasToken=${Boolean(d.token)}`);
         if (d.endpoint && d.token) {
           this.streamerVoiceServer = { endpoint: d.endpoint, token: d.token };
           tryResolveVoice();
@@ -595,6 +629,9 @@ class StreamService {
       }
     };
 
+    if (this.activeStreamerRawHandler) {
+      try { this.streamerClient.off('raw', this.activeStreamerRawHandler); } catch {}
+    }
     this.activeStreamerRawHandler = handler;
     this.streamerClient.on('raw', handler);
 
@@ -721,11 +758,14 @@ class StreamService {
       this.viewerStreamCreate = null;
       this.viewerStreamServer = null;
 
+      const viewerShardSessionId = this.viewerClient.ws?.shards?.first()?.sessionId || null;
+
       this.activeViewerRawHandler = (packet) => {
         if (!packet?.t || !packet?.d) return;
         const d = packet.d;
         if (packet.t === 'VOICE_STATE_UPDATE' && d.guild_id === this.guildId && d.user_id === viewerUser.id) {
-          if (d.session_id) {
+          const sameShard = !viewerShardSessionId || !d.session_id || d.session_id === viewerShardSessionId;
+          if (d.channel_id === this.channelId && d.session_id && sameShard) {
             this.viewerSessionId = d.session_id;
             if (!vvDone && this.viewerVoiceServer) {
               vvDone = true;
@@ -765,7 +805,6 @@ class StreamService {
           self_mute: true,
           self_deaf: false,
           self_video: false,
-          self_stream: false,
         },
       });
 
