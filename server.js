@@ -835,8 +835,8 @@ app.get('/api/admin/overview', requireAdmin, async (req, res) => {
       const ctx = contextManager.getExistingContext(u.id);
       return {
         ...authService.sanitizeUser(u),
-        isPlayingAfk: ctx ? ctx.taskManager.playtimeTask.status === 'running' : false,
-        isStreaming: ctx ? Boolean(ctx.streamService.state.running) : false
+        isPlayingAfk: ctx ? ctx.taskManager?.playtimeTask?.status === 'running' : false,
+        isStreaming: ctx ? Boolean(ctx.streamService?.status?.running) : false
       };
     });
 

@@ -107,6 +107,11 @@ class StreamService {
     this.onLog = null;
   }
 
+  // Compatibility getter for callers inspecting .state.running
+  get state() {
+    return this.status;
+  }
+
   log(message, type = 'info') {
     const line = `[StreamService] ${message}`;
     if (type === 'error') console.error(line);

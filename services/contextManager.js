@@ -162,7 +162,7 @@ class ContextManager {
     let activeSteamCount = 0;
     for (const ctx of this.contexts.values()) {
       if (ctx.taskManager?.playtimeTask?.status === 'running') activePlaytimeCount++;
-      if (ctx.streamService?.state?.running) activeStreamCount++;
+      if (ctx.streamService?.status?.running) activeStreamCount++;
       if (ctx.steamBooster?.isLoggedOn) activeSteamCount++;
     }
     return {
