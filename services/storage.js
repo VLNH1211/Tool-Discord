@@ -35,16 +35,23 @@ class StorageService {
     if (this.initialized) return;
     fs.mkdirSync(DATA_DIR, { recursive: true });
 
-    const dbUrl = (process.env.DATABASE_URL || '').trim();
+    const dbUrl = (process.env.DATABASE_URL || '').trim().replace(/^["']|["']$/g, '');
     if (dbUrl) {
       try {
         const isLocal = dbUrl.includes('localhost') || dbUrl.includes('127.0.0.1');
+        // Strip channel_binding param if present & let Pool SSL config handle TLS reliably across Neon/Supabase/Render
+        const cleanDbUrl = dbUrl.replace(/([?&])channel_binding=[^&]*(&|$)/i, (_, p1, p2) => (p1 === '?' && p2 ? '?' : p2 ? p1 : ''));
         this.pool = new Pool({
-          connectionString: dbUrl,
+          connectionString: cleanDbUrl,
           ssl: isLocal ? false : { rejectUnauthorized: false },
           max: 10,
           idleTimeoutMillis: 30000,
-          connectionTimeoutMillis: 10000
+          connectionTimeoutMillis: 10000,
+          keepAlive: true
+        });
+        this.pool.on('error', (poolErr) => {
+          this.pgError = poolErr.message;
+          console.warn(`[Storage] ⚠️ PostgreSQL idle pool notice: ${poolErr.message}`);
         });
         await this.pool.query('SELECT 1');
         await this._ensurePgSchema();
@@ -53,6 +60,9 @@ class StorageService {
       } catch (err) {
         this.pgError = err.message;
         console.warn(`[Storage] ⚠️ Không thể kết nối PostgreSQL (${err.message}). Tự động chuyển về lưu trữ file JSON cục bộ.`);
+        if (this.pool) {
+          try { await this.pool.end(); } catch (_) {}
+        }
         this.pool = null;
         this.mode = 'file';
       }
