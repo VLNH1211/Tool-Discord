@@ -1,0 +1,1330 @@
+const crypto = require('node:crypto');
+const dgram = require('node:dgram');
+const net = require('node:net');
+const { EventEmitter } = require('node:events');
+const WebSocket = require('ws');
+const Davey = require('@snazzah/davey');
+
+const VoiceOpcodes = {
+  Identify: 0,
+  SelectProtocol: 1,
+  Ready: 2,
+  Heartbeat: 3,
+  SessionDescription: 4,
+  Speaking: 5,
+  HeartbeatAck: 6,
+  Resume: 7,
+  Hello: 8,
+  Resumed: 9,
+  ClientsConnect: 11,
+  Video: 12,
+  ClientDisconnect: 13,
+  SessionUpdate: 14,
+  MediaSinkWants: 15,
+  VoiceBackendVersion: 16,
+  ClientFlags: 18,
+  DavePrepareTransition: 21,
+  DaveExecuteTransition: 22,
+  DaveTransitionReady: 23,
+  DavePrepareEpoch: 24,
+  DaveMlsExternalSender: 25,
+  DaveMlsKeyPackage: 26,
+  DaveMlsProposals: 27,
+  DaveMlsCommitWelcome: 28,
+  DaveMlsAnnounceCommitTransition: 29,
+  DaveMlsWelcome: 30,
+  DaveMlsInvalidCommitWelcome: 31,
+  NoRoute: 32,
+};
+
+const RTP_OPUS_PAYLOAD_TYPE = 120;
+const RTP_H264_PAYLOAD_TYPE = 101;
+const RTP_H264_RTX_PAYLOAD_TYPE = 102;
+const RTP_VP8_PAYLOAD_TYPE = 103;
+const RTP_VP8_RTX_PAYLOAD_TYPE = 104;
+const OPUS_SILENCE_FRAME = Buffer.from([0xf8, 0xff, 0xfe]);
+
+const MAX_COUNTER_32 = 0xffffffff;
+const TRANSITION_EXPIRY_SEC = 10;
+const MTU_PAYLOAD_BYTES = 1180;
+
+const SUPPORTED_ENCRYPTION_MODES = [];
+if (crypto.getCiphers().includes('aes-256-gcm')) {
+  SUPPORTED_ENCRYPTION_MODES.push('aead_aes256_gcm_rtpsize');
+}
+if (crypto.getCiphers().includes('chacha20-poly1305')) {
+  SUPPORTED_ENCRYPTION_MODES.push('aead_xchacha20_poly1305_rtpsize');
+}
+
+function getMaxDaveProtocolVersion() {
+  return Davey.DAVE_PROTOCOL_VERSION || 1;
+}
+
+function chooseEncryptionMode(serverModes = []) {
+  for (const mode of SUPPORTED_ENCRYPTION_MODES) {
+    if (serverModes.includes(mode)) {
+      return mode;
+    }
+  }
+  throw new Error(
+    `Server không hỗ trợ chế độ AEAD tương thích (server=[${serverModes.join(', ')}], client=[${SUPPORTED_ENCRYPTION_MODES.join(', ')}])`
+  );
+}
+
+// =========================================================================
+// Pure-JS HChaCha20 + OpenSSL ChaCha20-Poly1305 for XChaCha20-Poly1305
+// =========================================================================
+function rotl32(v, n) {
+  return ((v << n) | (v >>> (32 - n))) >>> 0;
+}
+
+function quarterRound(s, a, b, c, d) {
+  s[a] = (s[a] + s[b]) >>> 0; s[d] = rotl32(s[d] ^ s[a], 16);
+  s[c] = (s[c] + s[d]) >>> 0; s[b] = rotl32(s[b] ^ s[c], 12);
+  s[a] = (s[a] + s[b]) >>> 0; s[d] = rotl32(s[d] ^ s[a], 8);
+  s[c] = (s[c] + s[d]) >>> 0; s[b] = rotl32(s[b] ^ s[c], 7);
+}
+
+function hChaCha20(key32, nonce16) {
+  const s = new Uint32Array(16);
+  s[0] = 0x61707865;
+  s[1] = 0x3320646e;
+  s[2] = 0x79622d32;
+  s[3] = 0x6b206574;
+  for (let i = 0; i < 8; i++) s[4 + i] = key32.readUInt32LE(i * 4);
+  for (let i = 0; i < 4; i++) s[12 + i] = nonce16.readUInt32LE(i * 4);
+
+  for (let i = 0; i < 10; i++) {
+    quarterRound(s, 0, 4, 8, 12);
+    quarterRound(s, 1, 5, 9, 13);
+    quarterRound(s, 2, 6, 10, 14);
+    quarterRound(s, 3, 7, 11, 15);
+    quarterRound(s, 0, 5, 10, 15);
+    quarterRound(s, 1, 6, 11, 12);
+    quarterRound(s, 2, 7, 8, 13);
+    quarterRound(s, 3, 4, 9, 14);
+  }
+
+  const out = Buffer.allocUnsafe(32);
+  for (let i = 0; i < 4; i++) out.writeUInt32LE(s[i], i * 4);
+  for (let i = 0; i < 4; i++) out.writeUInt32LE(s[12 + i], 16 + i * 4);
+  return out;
+}
+
+function sealXChaCha20Poly1305(key32, nonce24, aad, plaintext) {
+  const subKey = hChaCha20(Buffer.from(key32), nonce24.subarray(0, 16));
+  const subNonce = Buffer.alloc(12);
+  nonce24.copy(subNonce, 4, 16, 24);
+  const cipher = crypto.createCipheriv('chacha20-poly1305', subKey, subNonce, { authTagLength: 16 });
+  if (aad && aad.length > 0) cipher.setAAD(aad);
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  return Buffer.concat([encrypted, cipher.getAuthTag()]);
+}
+
+function openXChaCha20Poly1305(key32, nonce24, aad, ciphertextWithTag) {
+  if (ciphertextWithTag.length < 16) throw new Error('Invalid XChaCha20 ciphertext');
+  const ciphertext = ciphertextWithTag.subarray(0, ciphertextWithTag.length - 16);
+  const tag = ciphertextWithTag.subarray(ciphertextWithTag.length - 16);
+  const subKey = hChaCha20(Buffer.from(key32), nonce24.subarray(0, 16));
+  const subNonce = Buffer.alloc(12);
+  nonce24.copy(subNonce, 4, 16, 24);
+  const decipher = crypto.createDecipheriv('chacha20-poly1305', subKey, subNonce, { authTagLength: 16 });
+  if (aad && aad.length > 0) decipher.setAAD(aad);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+}
+
+// =========================================================================
+// RTP Header + AEAD (_rtpsize) Wire Helpers
+// =========================================================================
+
+/**
+ * Computes the unencrypted AAD prefix byte length per Discord SRTP / _rtpsize rules:
+ * 12-byte base RTP header + CSRCs + optional 4-byte 0xBEDE extension preamble.
+ * Individual extension elements AFTER the 4-byte preamble are encrypted.
+ */
+function getUnencryptedRtpPrefixLength(packet) {
+  if (packet.length < 12) {
+    throw new Error(`RTP packet too short (${packet.length} bytes)`);
+  }
+  const csrcCount = packet[0] & 0x0f;
+  const hasExtension = (packet[0] & 0x10) !== 0;
+  let len = 12 + csrcCount * 4;
+  if (hasExtension) {
+    len += 4;
+  }
+  if (packet.length < len) {
+    throw new Error(`RTP packet shorter than unencrypted prefix (${packet.length} < ${len})`);
+  }
+  return len;
+}
+
+/**
+ * Encrypts an RTP packet (or prebuilt header+payload buffer) using *_rtpsize AEAD.
+ * Appends 16-byte authentication tag + 4-byte BE incremental nonce at tail.
+ */
+function sealRtpPacketRtpSize(rtpPacket, encryptionMode, secretKey, nonceCounter, nonceBuffer) {
+  const aadLen = getUnencryptedRtpPrefixLength(rtpPacket);
+  const aad = rtpPacket.subarray(0, aadLen);
+  const plaintext = rtpPacket.subarray(aadLen);
+
+  const counter = (nonceCounter >>> 0);
+  const nBuf = nonceBuffer || Buffer.alloc(encryptionMode === 'aead_aes256_gcm_rtpsize' ? 12 : 24);
+  nBuf.fill(0);
+  nBuf.writeUInt32BE(counter, 0);
+  const noncePadding = Buffer.from(nBuf.subarray(0, 4));
+
+  const keyBuf = Buffer.isBuffer(secretKey) ? secretKey : Buffer.from(secretKey);
+
+  if (encryptionMode === 'aead_aes256_gcm_rtpsize') {
+    const cipher = crypto.createCipheriv('aes-256-gcm', keyBuf, nBuf.subarray(0, 12));
+    cipher.setAAD(aad);
+    const enc = Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]);
+    return Buffer.concat([aad, enc, noncePadding]);
+  }
+
+  if (encryptionMode === 'aead_xchacha20_poly1305_rtpsize') {
+    const enc = sealXChaCha20Poly1305(keyBuf, nBuf.subarray(0, 24), aad, plaintext);
+    return Buffer.concat([aad, enc, noncePadding]);
+  }
+
+  throw new RangeError(`Unsupported AEAD encryption mode: ${encryptionMode}`);
+}
+
+/**
+ * Decrypts a *_rtpsize AEAD RTP packet (used in protocol unit tests and incoming diagnostics).
+ */
+function openRtpPacketRtpSize(wirePacket, encryptionMode, secretKey) {
+  if (wirePacket.length < 12 + 16 + 4) {
+    throw new Error('Wire RTP packet too short');
+  }
+  const aadLen = getUnencryptedRtpPrefixLength(wirePacket);
+  const aad = wirePacket.subarray(0, aadLen);
+  const noncePadding = wirePacket.subarray(wirePacket.length - 4);
+  const bodyWithTag = wirePacket.subarray(aadLen, wirePacket.length - 4);
+  const keyBuf = Buffer.isBuffer(secretKey) ? secretKey : Buffer.from(secretKey);
+
+  if (encryptionMode === 'aead_aes256_gcm_rtpsize') {
+    const nBuf = Buffer.alloc(12);
+    noncePadding.copy(nBuf, 0);
+    const tag = bodyWithTag.subarray(bodyWithTag.length - 16);
+    const ciphertext = bodyWithTag.subarray(0, bodyWithTag.length - 16);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', keyBuf, nBuf);
+    decipher.setAAD(aad);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([aad, decipher.update(ciphertext), decipher.final()]);
+  }
+
+  if (encryptionMode === 'aead_xchacha20_poly1305_rtpsize') {
+    const nBuf = Buffer.alloc(24);
+    noncePadding.copy(nBuf, 0);
+    const plain = openXChaCha20Poly1305(keyBuf, nBuf, aad, bodyWithTag);
+    return Buffer.concat([aad, plain]);
+  }
+
+  throw new RangeError(`Unsupported AEAD encryption mode: ${encryptionMode}`);
+}
+
+// =========================================================================
+// H.264 Annex-B Splitter + RFC 6184 Packetizer (works on DAVE-encrypted frames)
+// =========================================================================
+
+function splitAnnexBNalus(buffer) {
+  const nalus = [];
+  let i = 0;
+  const len = buffer.length;
+  let naluStart = -1;
+
+  while (i < len) {
+    let scLen = 0;
+    if (i + 3 < len && buffer[i] === 0x00 && buffer[i + 1] === 0x00 && buffer[i + 2] === 0x00 && buffer[i + 3] === 0x01) {
+      scLen = 4;
+    } else if (i + 2 < len && buffer[i] === 0x00 && buffer[i + 1] === 0x00 && buffer[i + 2] === 0x01) {
+      scLen = 3;
+    }
+
+    if (scLen > 0) {
+      if (naluStart >= 0 && i > naluStart) {
+        nalus.push(buffer.subarray(naluStart, i));
+      }
+      i += scLen;
+      naluStart = i;
+      continue;
+    }
+    i++;
+  }
+
+  if (naluStart >= 0 && len > naluStart) {
+    nalus.push(buffer.subarray(naluStart, len));
+  } else if (naluStart < 0 && len > 0) {
+    nalus.push(buffer);
+  }
+
+  return nalus.filter((n) => n.length > 0);
+}
+
+/**
+ * Splits a raw Annex-B H.264 stream chunk into complete frames (Access Units).
+ * Handles arbitrary FFmpeg stdout chunks.
+ */
+function extractAccessUnitsFromH264Stream(state, chunk) {
+  state.buffer = state.buffer.length > 0 ? Buffer.concat([state.buffer, chunk]) : Buffer.from(chunk);
+  const startPositions = [];
+  const b = state.buffer;
+
+  for (let i = 0; i < b.length - 3; i++) {
+    if (b[i] === 0x00 && b[i + 1] === 0x00 && b[i + 2] === 0x00 && b[i + 3] === 0x01) {
+      startPositions.push({ offset: i, scLen: 4, nalType: b[i + 4] !== undefined ? b[i + 4] & 0x1f : 0 });
+      i += 3;
+    } else if (b[i] === 0x00 && b[i + 1] === 0x00 && b[i + 2] === 0x01) {
+      startPositions.push({ offset: i, scLen: 3, nalType: b[i + 3] !== undefined ? b[i + 3] & 0x1f : 0 });
+      i += 2;
+    }
+  }
+
+  if (startPositions.length < 2) {
+    return [];
+  }
+
+  // Group NALUs into Access Units: a new AU starts when an AUD(9), SPS(7), or VCL(1/5) appears
+  // after an earlier VCL slice was already seen in the current AU.
+  const aus = [];
+  let auStartOffset = startPositions[0].offset;
+  let seenVcl = false;
+
+  for (let k = 0; k < startPositions.length - 1; k++) {
+    const nal = startPositions[k];
+    const isSlice = nal.nalType === 1 || nal.nalType === 5;
+    const isBoundaryPrefix = nal.nalType === 9 || nal.nalType === 7;
+
+    if (k > 0 && seenVcl && (isSlice || isBoundaryPrefix || nal.nalType === 6)) {
+      aus.push(Buffer.from(b.subarray(auStartOffset, nal.offset)));
+      auStartOffset = nal.offset;
+      seenVcl = isSlice;
+    } else if (isSlice) {
+      seenVcl = true;
+    }
+  }
+
+  // Check if the last parsed NALU starts a fresh AU cleanly
+  const lastNal = startPositions[startPositions.length - 1];
+  const lastIsSlice = lastNal.nalType === 1 || lastNal.nalType === 5;
+  const lastIsBoundary = lastNal.nalType === 9 || lastNal.nalType === 7;
+  if (seenVcl && (lastIsSlice || lastIsBoundary || lastNal.nalType === 6)) {
+    aus.push(Buffer.from(b.subarray(auStartOffset, lastNal.offset)));
+    state.buffer = Buffer.from(b.subarray(lastNal.offset));
+  } else {
+    state.buffer = Buffer.from(b.subarray(auStartOffset));
+  }
+
+  return aus;
+}
+
+function packetizeH264Nalu(nalu, maxPayload = MTU_PAYLOAD_BYTES) {
+  if (nalu.length <= maxPayload) {
+    return [nalu];
+  }
+  const nalHeader = nalu[0];
+  const nri = nalHeader & 0x60;
+  const nalType = nalHeader & 0x1f;
+  const fuIndicator = nri | 28; // FU-A type = 28
+  const data = nalu.subarray(1);
+  const chunkLimit = maxPayload - 2;
+  const fragments = [];
+
+  for (let offset = 0; offset < data.length; offset += chunkLimit) {
+    const end = Math.min(offset + chunkLimit, data.length);
+    const isStart = offset === 0;
+    const isEnd = end === data.length;
+    const fuHeader = (isStart ? 0x80 : 0) | (isEnd ? 0x40 : 0) | nalType;
+    const pkt = Buffer.allocUnsafe(2 + (end - offset));
+    pkt[0] = fuIndicator;
+    pkt[1] = fuHeader;
+    data.copy(pkt, 2, offset, end);
+    fragments.push(pkt);
+  }
+  return fragments;
+}
+
+// =========================================================================
+// DAVE MLS Wrapper (tracks transitions, commits, welcomes, passthrough)
+// =========================================================================
+
+class DaveSessionManager extends EventEmitter {
+  constructor(protocolVersion, userId, groupId, logger = () => {}) {
+    super();
+    this.protocolVersion = Number(protocolVersion) || 0;
+    this.userId = String(userId);
+    this.groupId = String(groupId);
+    this.logger = logger;
+    this.pendingTransitions = new Map();
+    this.downgraded = this.protocolVersion === 0;
+    this.lastTransitionId = undefined;
+    this.reinitializing = false;
+    this.session = null;
+  }
+
+  get available() {
+    return this.protocolVersion > 0 && !this.downgraded;
+  }
+
+  get ready() {
+    return Boolean(this.session?.ready);
+  }
+
+  get canEncrypt() {
+    return Boolean(this.session?.canEncrypt);
+  }
+
+  get voicePrivacyCode() {
+    if (!this.protocolVersion || !this.session?.voicePrivacyCode) return null;
+    return this.session.voicePrivacyCode;
+  }
+
+  reinit() {
+    this.pendingTransitions.clear();
+    if (this.protocolVersion > 0) {
+      if (this.session) {
+        this.session.reinit(this.protocolVersion, this.userId, this.groupId);
+      } else {
+        this.session = new Davey.DAVESession(this.protocolVersion, this.userId, this.groupId);
+      }
+      if (this.downgraded) {
+        this.session.setPassthroughMode(true);
+      }
+      const kp = this.session.getSerializedKeyPackage();
+      this.emit('keyPackage', kp);
+    } else if (this.session) {
+      this.session.reset();
+      this.session.setPassthroughMode(true);
+    }
+  }
+
+  setExternalSender(externalSenderBuf) {
+    if (!this.session) throw new Error('DAVE session not initialized');
+    this.session.setExternalSender(externalSenderBuf);
+  }
+
+  prepareTransition(data) {
+    const tid = data.transition_id;
+    const pVer = data.protocol_version;
+    this.pendingTransitions.set(tid, pVer);
+    try {
+      this.session?.prepareTransition(tid, pVer);
+    } catch (err) {
+      this.logger(`[DAVE] prepareTransition(${tid}, v${pVer}) error: ${err.message}`);
+      return false;
+    }
+
+    if (pVer === 0) {
+      this.session?.setPassthroughMode(true);
+    }
+
+    if (tid === 0) {
+      this.executeTransition(0);
+      return false;
+    }
+    return true;
+  }
+
+  executeTransition(transitionId) {
+    if (!this.pendingTransitions.has(transitionId)) {
+      return false;
+    }
+    if (transitionId !== 0) {
+      try {
+        if (!this.session?.executeTransition(transitionId)) {
+          this.pendingTransitions.delete(transitionId);
+          return false;
+        }
+      } catch (err) {
+        this.pendingTransitions.delete(transitionId);
+        this.logger(`[DAVE] executeTransition(${transitionId}) error: ${err.message}`);
+        return false;
+      }
+    }
+
+    const oldVersion = this.protocolVersion;
+    this.protocolVersion = this.pendingTransitions.get(transitionId);
+    if (oldVersion !== this.protocolVersion && this.protocolVersion === 0) {
+      this.downgraded = true;
+    } else if (transitionId > 0 && this.downgraded) {
+      this.downgraded = false;
+      this.session?.setPassthroughMode(false, TRANSITION_EXPIRY_SEC);
+    }
+
+    this.reinitializing = false;
+    this.lastTransitionId = transitionId;
+    this.pendingTransitions.delete(transitionId);
+    this.emit('transitioned', {
+      transitionId,
+      protocolVersion: this.protocolVersion,
+      ready: this.ready,
+      canEncrypt: this.canEncrypt,
+      privacyCode: this.voicePrivacyCode,
+    });
+    return true;
+  }
+
+  prepareEpoch(data) {
+    if (data.epoch === 1) {
+      this.protocolVersion = data.protocol_version;
+      this.reinit();
+    }
+  }
+
+  recoverFromInvalidTransition(transitionId) {
+    this.reinitializing = true;
+    this.emit('invalidateTransition', transitionId);
+    this.reinit();
+  }
+
+  processProposals(payload, connectedClients) {
+    if (!this.session) throw new Error('DAVE session not initialized');
+    const optype = payload.readUInt8(0);
+    const recognized = Array.from(new Set([...connectedClients, this.userId]));
+    const { commit, welcome } = this.session.processProposals(optype, payload.subarray(1), recognized);
+    if (!commit) return null;
+    return welcome ? Buffer.concat([commit, welcome]) : commit;
+  }
+
+  processCommit(payload) {
+    if (!this.session) throw new Error('DAVE session not initialized');
+    const transitionId = payload.readUInt16BE(0);
+    try {
+      const processed = this.session.processCommit(payload.subarray(2));
+      if (!processed) {
+        return { transitionId, success: false };
+      }
+      this.session.prepareTransition(transitionId, this.session.protocolVersion);
+      if (transitionId === 0) {
+        this.reinitializing = false;
+        this.lastTransitionId = transitionId;
+        this.emit('transitioned', {
+          transitionId,
+          protocolVersion: this.protocolVersion,
+          ready: this.ready,
+          canEncrypt: this.canEncrypt,
+          privacyCode: this.voicePrivacyCode,
+        });
+      } else {
+        this.pendingTransitions.set(transitionId, this.protocolVersion);
+      }
+      return { transitionId, success: true };
+    } catch (err) {
+      this.logger(`[DAVE] processCommit(${transitionId}) error: ${err.message}`);
+      this.recoverFromInvalidTransition(transitionId);
+      return { transitionId, success: false };
+    }
+  }
+
+  processWelcome(payload, connectedClients) {
+    if (!this.session) throw new Error('DAVE session not initialized');
+    const transitionId = payload.readUInt16BE(0);
+    const recognized = Array.from(new Set([...connectedClients, this.userId]));
+    try {
+      this.session.processWelcome(payload.subarray(2), recognized);
+      this.session.prepareTransition(transitionId, this.session.protocolVersion);
+      if (transitionId === 0) {
+        this.reinitializing = false;
+        this.lastTransitionId = transitionId;
+        this.emit('transitioned', {
+          transitionId,
+          protocolVersion: this.protocolVersion,
+          ready: this.ready,
+          canEncrypt: this.canEncrypt,
+          privacyCode: this.voicePrivacyCode,
+        });
+      } else {
+        this.pendingTransitions.set(transitionId, this.protocolVersion);
+      }
+      return { transitionId, success: true };
+    } catch (err) {
+      this.logger(`[DAVE] processWelcome(${transitionId}) error: ${err.message}`);
+      this.recoverFromInvalidTransition(transitionId);
+      return { transitionId, success: false };
+    }
+  }
+
+  encryptOpus(opusBuf) {
+    if (!this.available || !this.session?.ready || opusBuf.equals(OPUS_SILENCE_FRAME)) {
+      return opusBuf;
+    }
+    if (!this.session.canEncrypt) return null;
+    return this.session.encryptOpus(opusBuf);
+  }
+
+  encryptVideoH264(annexBFrame) {
+    if (!this.available || !this.session?.ready) {
+      return annexBFrame;
+    }
+    if (!this.session.canEncrypt) return null;
+    return this.session.encrypt(Davey.MediaType.VIDEO, Davey.Codec.H264, annexBFrame);
+  }
+
+  destroy() {
+    try {
+      this.session?.reset();
+    } catch {}
+    this.session = null;
+  }
+}
+
+// =========================================================================
+// Unified Voice Gateway v8 + UDP AEAD + DAVE Connection (Voice & Go Live Stream)
+// =========================================================================
+
+class DaveVoiceConnection extends EventEmitter {
+  constructor(opts) {
+    super();
+    this.kind = opts.kind || 'voice'; // 'voice' | 'stream'
+    this.label = opts.label || this.kind.toUpperCase();
+    this.userId = String(opts.userId);
+    this.serverId = String(opts.serverId);
+    this.channelId = String(opts.channelId);
+    this.daveGroupId = String(opts.daveGroupId || opts.channelId);
+    this.sessionId = opts.sessionId;
+    this.token = opts.token;
+    this.endpoint = String(opts.endpoint || '').replace(/^wss?:\/\//, '').split(':')[0];
+    this.rtcConnectionId = opts.rtcConnectionId || crypto.randomUUID();
+    this.enableVideo = Boolean(opts.enableVideo);
+    this.isViewer = Boolean(opts.isViewer);
+    this.knownPeerIds = new Set((opts.knownPeerIds || []).map(String));
+    this.logger = opts.logger || (() => {});
+
+    this.ws = null;
+    this.udp = null;
+    this.dave = null;
+    this.destroyed = false;
+    this.ready = false;
+    this.closedIntentionally = false;
+
+    this.lastSeq = -1;
+    this.heartbeatTimer = null;
+    this.keepAliveTimer = null;
+    this.keepAliveCounter = 0;
+    this.missedHeartbeats = 0;
+    this.lastHeartbeatSend = 0;
+    this.ping = null;
+
+    this.connectedClients = new Set();
+    for (const id of this.knownPeerIds) this.connectedClients.add(id);
+
+    this.remoteIp = null;
+    this.remotePort = null;
+    this.localIp = null;
+    this.localPort = null;
+    this.availableModes = [];
+    this.encryptionMode = null;
+    this.secretKey = null;
+    this.daveProtocolVersion = 0;
+    this.mediaSessionId = null;
+
+    // SSRCs & RTP sequencing
+    this.audioSsrc = 0;
+    this.videoSsrc = 0;
+    this.videoRtxSsrc = 0;
+    this.serverStreams = [];
+    this.remoteVideoSSRCs = [];
+
+    this.audioSeq = Math.floor(Math.random() * 0xffff);
+    this.audioTimestamp = Math.floor(Math.random() * 0xffffffff);
+    this.videoSeq = Math.floor(Math.random() * 0xffff);
+    this.videoTimestamp = Math.floor(Math.random() * 0xffffffff);
+    this.nonceCounter = 0;
+    this.nonceBuffer = Buffer.alloc(24);
+    this.speakingFlags = 0;
+    this.audioFramesSent = 0;
+    this.videoFramesSent = 0;
+    this.udpPacketsSent = 0;
+  }
+
+  getStatus() {
+    return {
+      kind: this.kind,
+      ready: this.ready,
+      endpoint: this.endpoint,
+      encryptionMode: this.encryptionMode,
+      daveProtocolVersion: this.daveProtocolVersion,
+      daveReady: this.dave ? this.dave.ready : false,
+      daveCanEncrypt: this.dave ? this.dave.canEncrypt : false,
+      davePrivacyCode: this.dave ? this.dave.voicePrivacyCode : null,
+      ping: this.ping,
+      audioSsrc: this.audioSsrc,
+      videoSsrc: this.videoSsrc,
+      udpPacketsSent: this.udpPacketsSent,
+      videoFramesSent: this.videoFramesSent,
+      connectedClientsCount: this.connectedClients.size,
+    };
+  }
+
+  connect(timeoutMs = 15000) {
+    return new Promise((resolve, reject) => {
+      if (this.destroyed) {
+        return reject(new Error(`[${this.label}] Connection already destroyed`));
+      }
+
+      let settled = false;
+      const doneResolve = (val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(val);
+      };
+      const doneReject = (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      };
+
+      const timer = setTimeout(() => {
+        doneReject(new Error(`[${this.label}] Timeout (${timeoutMs}ms) khi kết nối Voice v8 / UDP / AEAD`));
+      }, timeoutMs);
+
+      this.once('ready', () => doneResolve(this.getStatus()));
+      this.once('fatal', (err) => doneReject(err));
+
+      this._openWebSocket(false);
+    });
+  }
+
+  _openWebSocket(isResume) {
+    if (this.destroyed) return;
+    if (this.ws) {
+      try {
+        this.ws.removeAllListeners();
+        this.ws.close(1000);
+      } catch {}
+    }
+
+    const wsUrl = `wss://${this.endpoint}/?v=8`;
+    this.logger(`[${this.label}] Đang mở Voice Gateway v8: ${wsUrl}`);
+    const ws = new WebSocket(wsUrl);
+    this.ws = ws;
+
+    ws.on('open', () => {
+      if (this.destroyed) return;
+      if (isResume) {
+        this._sendJson(VoiceOpcodes.Resume, {
+          server_id: this.serverId,
+          session_id: this.sessionId,
+          token: this.token,
+          seq_ack: this.lastSeq,
+        });
+      } else {
+        const identify = {
+          server_id: this.serverId,
+          user_id: this.userId,
+          session_id: this.sessionId,
+          token: this.token,
+          max_dave_protocol_version: getMaxDaveProtocolVersion(),
+          video: this.enableVideo || this.isViewer,
+        };
+        if (this.kind === 'stream' && this.channelId) {
+          identify.channel_id = this.channelId;
+        }
+        if (this.enableVideo && !this.isViewer) {
+          identify.streams = [
+            {
+              type: 'video',
+              rid: '100',
+              quality: 100,
+            },
+          ];
+        }
+        this._sendJson(VoiceOpcodes.Identify, identify);
+      }
+    });
+
+    ws.on('message', (data, isBinary) => {
+      if (this.destroyed) return;
+      if (isBinary || Buffer.isBuffer(data)) {
+        const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
+        if (buf.length < 3) return;
+        const seq = buf.readUInt16BE(0);
+        const op = buf.readUInt8(2);
+        const payload = buf.subarray(3);
+        this.lastSeq = seq;
+        this._handleBinaryMessage(op, payload);
+        return;
+      }
+
+      let pkt;
+      try {
+        pkt = JSON.parse(data.toString('utf8'));
+      } catch {
+        return;
+      }
+      if (typeof pkt.seq === 'number') {
+        this.lastSeq = pkt.seq;
+      }
+      this._handleJsonPacket(pkt);
+    });
+
+    ws.on('error', (err) => {
+      this.logger(`[${this.label}] WS Error: ${err.message}`);
+      if (!this.ready) {
+        this.emit('fatal', err);
+      }
+    });
+
+    ws.on('close', (code, reason) => {
+      this._clearHeartbeat();
+      if (this.closedIntentionally || this.destroyed) return;
+
+      const reasonStr = reason ? reason.toString('utf8') : '';
+      this.logger(`[${this.label}] Voice WS đóng (code=${code}${reasonStr ? `, reason=${reasonStr}` : ''})`);
+
+      const canResume = this.ready && (code === 4015 || (code < 4000 && code !== 1000));
+      if (canResume) {
+        this.logger(`[${this.label}] Đang thử Resume Voice WS (seq_ack=${this.lastSeq})...`);
+        setTimeout(() => {
+          if (!this.destroyed) this._openWebSocket(true);
+        }, 1000);
+        return;
+      }
+
+      const fatalErr = new Error(`[${this.label}] Voice WS đóng với mã ${code} ${reasonStr}`.trim());
+      if (!this.ready) {
+        this.emit('fatal', fatalErr);
+      } else {
+        this.emit('close', { code, reason: reasonStr });
+      }
+    });
+  }
+
+  _sendJson(op, d) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ op, d }));
+  }
+
+  _sendBinary(op, payload) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const frame = Buffer.concat([Buffer.from([op]), payload]);
+    this.ws.send(frame);
+  }
+
+  _clearHeartbeat() {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  _startHeartbeat(intervalMs) {
+    this._clearHeartbeat();
+    this.missedHeartbeats = 0;
+    const sendHb = () => {
+      if (this.destroyed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      if (this.lastHeartbeatSend > 0 && this.missedHeartbeats >= 3) {
+        this.logger(`[${this.label}] Mất 3 nhịp Heartbeat ACK -> đóng WS để kết nối lại`);
+        try {
+          this.ws.close(4000);
+        } catch {}
+        return;
+      }
+      this.lastHeartbeatSend = Date.now();
+      this.missedHeartbeats++;
+      this._sendJson(VoiceOpcodes.Heartbeat, {
+        t: this.lastHeartbeatSend,
+        seq_ack: this.lastSeq,
+      });
+    };
+    this.heartbeatTimer = setInterval(sendHb, Math.max(1000, intervalMs));
+  }
+
+  _handleJsonPacket(pkt) {
+    const { op, d } = pkt;
+
+    switch (op) {
+      case VoiceOpcodes.Hello: {
+        this._startHeartbeat(d.heartbeat_interval);
+        break;
+      }
+      case VoiceOpcodes.HeartbeatAck: {
+        this.missedHeartbeats = 0;
+        if (this.lastHeartbeatSend > 0) {
+          this.ping = Date.now() - this.lastHeartbeatSend;
+        }
+        break;
+      }
+      case VoiceOpcodes.Ready: {
+        this.audioSsrc = d.ssrc;
+        this.remoteIp = d.ip;
+        this.remotePort = d.port;
+        this.availableModes = d.modes || [];
+        this.serverStreams = d.streams || [];
+        if (this.serverStreams.length > 0) {
+          this.videoSsrc = this.serverStreams[0].ssrc || (this.audioSsrc + 1);
+          this.videoRtxSsrc = this.serverStreams[0].rtx_ssrc || (this.videoSsrc + 1);
+        } else {
+          this.videoSsrc = this.audioSsrc + 1;
+          this.videoRtxSsrc = this.audioSsrc + 2;
+        }
+        let chosenMode;
+        try {
+          chosenMode = chooseEncryptionMode(this.availableModes);
+        } catch (err) {
+          this.emit('fatal', err);
+          return;
+        }
+
+        this.logger(
+          `[${this.label}] Voice READY: UDP ${this.remoteIp}:${this.remotePort}, SSRC=${this.audioSsrc}, mode=${chosenMode} (hỗ trợ: ${this.availableModes.join(', ')})`
+        );
+
+        this._performUdpHandshake(chosenMode).catch((err) => {
+          this.logger(`[${this.label}] Lỗi UDP Handshake: ${err.message}`);
+          this._sendJson(VoiceOpcodes.NoRoute, {});
+          this.emit('fatal', err);
+        });
+        break;
+      }
+      case VoiceOpcodes.SessionDescription: {
+        this.encryptionMode = d.mode;
+        this.secretKey = Uint8Array.from(d.secret_key || []);
+        this.daveProtocolVersion = Number(d.dave_protocol_version || 0);
+        this.mediaSessionId = d.media_session_id || null;
+        this.nonceBuffer = Buffer.alloc(this.encryptionMode === 'aead_aes256_gcm_rtpsize' ? 12 : 24);
+        this.nonceCounter = 0;
+
+        this.logger(
+          `[${this.label}] SessionDescription OK: mode=${this.encryptionMode}, video=${d.video_codec || 'none'}, dave_v=${this.daveProtocolVersion}`
+        );
+
+        this._initDave(this.daveProtocolVersion);
+        this.ready = true;
+
+        if (this.enableVideo && !this.isViewer) {
+          this.setVideoState(true, 1280, 720, 30, 2500000);
+        }
+
+        this.emit('ready', this.getStatus());
+        break;
+      }
+      case VoiceOpcodes.Resumed: {
+        this.ready = true;
+        this.logger(`[${this.label}] Voice WS Resumed thành công!`);
+        break;
+      }
+      case VoiceOpcodes.ClientsConnect: {
+        if (Array.isArray(d?.user_ids)) {
+          for (const id of d.user_ids) this.connectedClients.add(String(id));
+        }
+        break;
+      }
+      case VoiceOpcodes.ClientFlags: {
+        if (d?.user_id) this.connectedClients.add(String(d.user_id));
+        break;
+      }
+      case VoiceOpcodes.ClientDisconnect: {
+        if (d?.user_id) this.connectedClients.delete(String(d.user_id));
+        break;
+      }
+      case VoiceOpcodes.Video: {
+        if (d?.user_id) {
+          this.connectedClients.add(String(d.user_id));
+        }
+        if (this.isViewer && d?.video_ssrc) {
+          const wants = { any: 100, [String(d.video_ssrc)]: 100 };
+          if (!this.remoteVideoSSRCs.includes(d.video_ssrc)) {
+            this.remoteVideoSSRCs.push(d.video_ssrc);
+          }
+          this._sendJson(VoiceOpcodes.MediaSinkWants, wants);
+          this.logger(`[${this.label}] Viewer gửi MediaSinkWants cho video SSRC=${d.video_ssrc}`);
+        }
+        break;
+      }
+      case VoiceOpcodes.DavePrepareTransition: {
+        if (!this.dave) break;
+        const sendReady = this.dave.prepareTransition(d);
+        if (sendReady) {
+          this._sendJson(VoiceOpcodes.DaveTransitionReady, { transition_id: d.transition_id });
+        }
+        break;
+      }
+      case VoiceOpcodes.DaveExecuteTransition: {
+        if (!this.dave) break;
+        this.dave.executeTransition(d.transition_id);
+        break;
+      }
+      case VoiceOpcodes.DavePrepareEpoch: {
+        if (!this.dave) break;
+        this.dave.prepareEpoch(d);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  _handleBinaryMessage(op, payload) {
+    if (!this.dave) return;
+    try {
+      switch (op) {
+        case VoiceOpcodes.DaveMlsExternalSender: {
+          this.dave.setExternalSender(payload);
+          this.logger(`[${this.label}][DAVE] Đã nhận ExternalSender (${payload.length}B)`);
+          break;
+        }
+        case VoiceOpcodes.DaveMlsProposals: {
+          const out = this.dave.processProposals(payload, this.connectedClients);
+          if (out) {
+            this._sendBinary(VoiceOpcodes.DaveMlsCommitWelcome, out);
+            this.logger(`[${this.label}][DAVE] Đã xử lý Proposals -> gửi Commit/Welcome (${out.length}B)`);
+          }
+          break;
+        }
+        case VoiceOpcodes.DaveMlsAnnounceCommitTransition: {
+          const { transitionId, success } = this.dave.processCommit(payload);
+          this.logger(`[${this.label}][DAVE] AnnounceCommit tid=${transitionId}, ok=${success}`);
+          if (success && transitionId !== 0) {
+            this._sendJson(VoiceOpcodes.DaveTransitionReady, { transition_id: transitionId });
+          }
+          break;
+        }
+        case VoiceOpcodes.DaveMlsWelcome: {
+          const { transitionId, success } = this.dave.processWelcome(payload, this.connectedClients);
+          this.logger(`[${this.label}][DAVE] Welcome tid=${transitionId}, ok=${success}`);
+          if (success && transitionId !== 0) {
+            this._sendJson(VoiceOpcodes.DaveTransitionReady, { transition_id: transitionId });
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    } catch (err) {
+      this.logger(`[${this.label}][DAVE] Lỗi xử lý binary op=${op}: ${err.message}`);
+    }
+  }
+
+  _initDave(protocolVersion) {
+    if (this.dave) {
+      this.dave.removeAllListeners();
+      this.dave.destroy();
+      this.dave = null;
+    }
+
+    const dave = new DaveSessionManager(protocolVersion, this.userId, this.daveGroupId, this.logger);
+    dave.on('keyPackage', (kp) => {
+      if (!this.destroyed) {
+        this._sendBinary(VoiceOpcodes.DaveMlsKeyPackage, kp);
+        this.logger(`[${this.label}][DAVE] Đã gửi MLS KeyPackage (${kp.length}B, groupId=${this.daveGroupId})`);
+      }
+    });
+    dave.on('invalidateTransition', (transitionId) => {
+      if (!this.destroyed) {
+        this._sendJson(VoiceOpcodes.DaveMlsInvalidCommitWelcome, { transition_id: transitionId });
+        this.logger(`[${this.label}][DAVE] Báo InvalidCommitWelcome (tid=${transitionId}) để tái đồng bộ`);
+      }
+    });
+    dave.on('transitioned', (info) => {
+      this.logger(
+        `[${this.label}][DAVE] E2EE Transition hoàn tất! v=${info.protocolVersion}, ready=${info.ready}, canEncrypt=${info.canEncrypt}, privacy=${info.privacyCode || 'none'}`
+      );
+      this.emit('daveReady', info);
+    });
+
+    this.dave = dave;
+    dave.reinit();
+  }
+
+  _closeUdp() {
+    if (this.keepAliveTimer) {
+      clearInterval(this.keepAliveTimer);
+      this.keepAliveTimer = null;
+    }
+    if (this.udp) {
+      try {
+        this.udp.removeAllListeners();
+        this.udp.close();
+      } catch {}
+      this.udp = null;
+    }
+  }
+
+  _performUdpHandshake(chosenMode) {
+    return new Promise((resolve, reject) => {
+      this._closeUdp();
+      const socket = dgram.createSocket('udp4');
+      this.udp = socket;
+
+      let settled = false;
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        reject(err);
+      };
+
+      const timeout = setTimeout(() => {
+        fail(new Error('UDP IP Discovery timeout (mạng/firewall có thể đang chặn UDP outbound tới Discord RTC)'));
+      }, 8000);
+
+      socket.on('error', (err) => fail(err));
+
+      const onDiscovery = (msg) => {
+        if (msg.length < 74 || msg.readUInt16BE(0) !== 2) return;
+        const nulIdx = msg.indexOf(0, 8);
+        const end = nulIdx > 8 ? nulIdx : 72;
+        const ip = msg.subarray(8, end).toString('utf8').trim();
+        const port = msg.readUInt16BE(msg.length - 2);
+        if (!net.isIPv4(ip)) return;
+
+        socket.off('message', onDiscovery);
+        settled = true;
+        clearTimeout(timeout);
+
+        this.localIp = ip;
+        this.localPort = port;
+        this.logger(`[${this.label}] UDP IP Discovery thành công: ${ip}:${port}`);
+
+        const codecs = [
+          { name: 'opus', type: 'audio', priority: 1000, payload_type: RTP_OPUS_PAYLOAD_TYPE, encode: true, decode: true },
+        ];
+        if (this.enableVideo || this.isViewer) {
+          codecs.push(
+            {
+              name: 'H264',
+              type: 'video',
+              priority: 1000,
+              payload_type: RTP_H264_PAYLOAD_TYPE,
+              rtx_payload_type: RTP_H264_RTX_PAYLOAD_TYPE,
+              encode: !this.isViewer,
+              decode: true,
+            },
+            {
+              name: 'VP8',
+              type: 'video',
+              priority: 2000,
+              payload_type: RTP_VP8_PAYLOAD_TYPE,
+              rtx_payload_type: RTP_VP8_RTX_PAYLOAD_TYPE,
+              encode: false,
+              decode: true,
+            }
+          );
+        }
+
+        this._sendJson(VoiceOpcodes.SelectProtocol, {
+          protocol: 'udp',
+          data: {
+            address: ip,
+            port,
+            mode: chosenMode,
+          },
+          rtc_connection_id: this.rtcConnectionId,
+          codecs,
+        });
+
+        const kaBuf = Buffer.alloc(8);
+        const sendKeepAlive = () => {
+          if (this.destroyed || !this.udp) return;
+          this.keepAliveCounter = (this.keepAliveCounter + 1) >>> 0;
+          kaBuf.writeUInt32LE(this.keepAliveCounter, 0);
+          try {
+            this.udp.send(kaBuf, this.remotePort, this.remoteIp);
+          } catch {}
+        };
+        sendKeepAlive();
+        this.keepAliveTimer = setInterval(sendKeepAlive, 5000);
+        resolve({ ip, port });
+      };
+
+      socket.on('message', onDiscovery);
+
+      const req = Buffer.alloc(74);
+      req.writeUInt16BE(1, 0);
+      req.writeUInt16BE(70, 2);
+      req.writeUInt32BE(this.audioSsrc >>> 0, 4);
+      socket.send(req, this.remotePort, this.remoteIp, (err) => {
+        if (err) fail(err);
+      });
+    });
+  }
+
+  setSpeaking(flags = 1) {
+    if (!this.ready || this.destroyed) return;
+    if (this.speakingFlags === flags) return;
+    this.speakingFlags = flags;
+    this._sendJson(VoiceOpcodes.Speaking, {
+      speaking: flags,
+      delay: 0,
+      ssrc: this.audioSsrc,
+    });
+  }
+
+  setVideoState(active = true, width = 1280, height = 720, framerate = 30, maxBitrate = 2500000) {
+    if (!this.ready || this.destroyed) return;
+    this._sendJson(VoiceOpcodes.Video, {
+      audio_ssrc: this.audioSsrc,
+      video_ssrc: active ? this.videoSsrc : 0,
+      rtx_ssrc: active ? this.videoRtxSsrc : 0,
+      streams: [
+        {
+          type: 'video',
+          rid: '100',
+          ssrc: this.videoSsrc,
+          rtx_ssrc: this.videoRtxSsrc,
+          active: Boolean(active),
+          quality: 100,
+          max_bitrate: maxBitrate,
+          max_framerate: framerate,
+          max_resolution: {
+            type: 'fixed',
+            width,
+            height,
+          },
+        },
+      ],
+    });
+  }
+
+  sendMediaSinkWants(wantsObj) {
+    if (!this.ready || this.destroyed) return;
+    this._sendJson(VoiceOpcodes.MediaSinkWants, wantsObj);
+  }
+
+  sendOpusFrame(opusFrame = OPUS_SILENCE_FRAME) {
+    if (!this.ready || !this.udp || !this.secretKey || !this.encryptionMode || this.destroyed) {
+      return false;
+    }
+
+    const e2eePayload = this.dave ? this.dave.encryptOpus(opusFrame) : opusFrame;
+    if (!e2eePayload) {
+      return false;
+    }
+
+    const header = Buffer.alloc(12);
+    header[0] = 0x80;
+    header[1] = RTP_OPUS_PAYLOAD_TYPE;
+    header.writeUInt16BE(this.audioSeq & 0xffff, 2);
+    header.writeUInt32BE(this.audioTimestamp >>> 0, 4);
+    header.writeUInt32BE(this.audioSsrc >>> 0, 8);
+
+    this.audioSeq = (this.audioSeq + 1) & 0xffff;
+    this.audioTimestamp = (this.audioTimestamp + 960) >>> 0;
+    this.nonceCounter = (this.nonceCounter + 1) >>> 0;
+    if (this.nonceCounter > MAX_COUNTER_32) this.nonceCounter = 1;
+
+    const rtp = Buffer.concat([header, e2eePayload]);
+    const wire = sealRtpPacketRtpSize(rtp, this.encryptionMode, this.secretKey, this.nonceCounter, this.nonceBuffer);
+
+    try {
+      this.udp.send(wire, this.remotePort, this.remoteIp);
+      this.audioFramesSent++;
+      this.udpPacketsSent++;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  sendH264AccessUnit(annexBFrame, fps = 30) {
+    if (!this.ready || !this.udp || !this.secretKey || !this.encryptionMode || this.destroyed) {
+      return false;
+    }
+
+    const e2eeFrame = this.dave ? this.dave.encryptVideoH264(annexBFrame) : annexBFrame;
+    if (!e2eeFrame) {
+      return false;
+    }
+
+    const nalus = splitAnnexBNalus(e2eeFrame);
+    if (nalus.length === 0) return false;
+
+    const timestampInc = Math.round(90000 / Math.max(1, fps));
+    const currentTimestamp = this.videoTimestamp >>> 0;
+    this.videoTimestamp = (this.videoTimestamp + timestampInc) >>> 0;
+
+    let sentAny = false;
+    for (let nIdx = 0; nIdx < nalus.length; nIdx++) {
+      const isLastNalu = nIdx === nalus.length - 1;
+      const frags = packetizeH264Nalu(nalus[nIdx], MTU_PAYLOAD_BYTES);
+
+      for (let fIdx = 0; fIdx < frags.length; fIdx++) {
+        const isLastPktOfFrame = isLastNalu && fIdx === frags.length - 1;
+
+        // 12-byte RTP header + 4-byte 0xBEDE extension preamble + 4-byte playout-delay body
+        const headerAndExt = Buffer.alloc(20);
+        headerAndExt[0] = 0x90; // Version 2 + Extension bit X=1
+        headerAndExt[1] = (isLastPktOfFrame ? 0x80 : 0x00) | RTP_H264_PAYLOAD_TYPE;
+        headerAndExt.writeUInt16BE(this.videoSeq & 0xffff, 2);
+        headerAndExt.writeUInt32BE(currentTimestamp, 4);
+        headerAndExt.writeUInt32BE(this.videoSsrc >>> 0, 8);
+        // 4-byte extension preamble (0xBEDE, len = 1 word = 4 bytes) -> UNENCRYPTED (part of AAD)
+        headerAndExt[12] = 0xbe;
+        headerAndExt[13] = 0xde;
+        headerAndExt[14] = 0x00;
+        headerAndExt[15] = 0x01;
+        // 4-byte playout-delay extension element (ID=6, len-1=2 -> 0x62, min=0, max=0) -> ENCRYPTED with payload
+        headerAndExt[16] = 0x62;
+        headerAndExt[17] = 0x00;
+        headerAndExt[18] = 0x00;
+        headerAndExt[19] = 0x00;
+
+        this.videoSeq = (this.videoSeq + 1) & 0xffff;
+        this.nonceCounter = (this.nonceCounter + 1) >>> 0;
+        if (this.nonceCounter > MAX_COUNTER_32) this.nonceCounter = 1;
+
+        const rtp = Buffer.concat([headerAndExt, frags[fIdx]]);
+        const wire = sealRtpPacketRtpSize(rtp, this.encryptionMode, this.secretKey, this.nonceCounter, this.nonceBuffer);
+
+        try {
+          this.udp.send(wire, this.remotePort, this.remoteIp);
+          this.udpPacketsSent++;
+          sentAny = true;
+        } catch {
+          return sentAny;
+        }
+      }
+    }
+
+    if (sentAny) {
+      this.videoFramesSent++;
+    }
+    return sentAny;
+  }
+
+  destroy() {
+    this.closedIntentionally = true;
+    this.destroyed = true;
+    this.ready = false;
+    this._clearHeartbeat();
+    this._closeUdp();
+    if (this.dave) {
+      this.dave.destroy();
+      this.dave = null;
+    }
+    if (this.ws) {
+      try {
+        this.ws.removeAllListeners();
+        this.ws.close(1000);
+      } catch {}
+      this.ws = null;
+    }
+  }
+}
+
+module.exports = {
+  VoiceOpcodes,
+  SUPPORTED_ENCRYPTION_MODES,
+  RTP_OPUS_PAYLOAD_TYPE,
+  RTP_H264_PAYLOAD_TYPE,
+  RTP_H264_RTX_PAYLOAD_TYPE,
+  OPUS_SILENCE_FRAME,
+  getMaxDaveProtocolVersion,
+  chooseEncryptionMode,
+  hChaCha20,
+  sealXChaCha20Poly1305,
+  openXChaCha20Poly1305,
+  getUnencryptedRtpPrefixLength,
+  sealRtpPacketRtpSize,
+  openRtpPacketRtpSize,
+  splitAnnexBNalus,
+  extractAccessUnitsFromH264Stream,
+  packetizeH264Nalu,
+  DaveSessionManager,
+  DaveVoiceConnection,
+};

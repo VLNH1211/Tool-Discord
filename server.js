@@ -535,7 +535,7 @@ app.post('/api/stream/start', async (req, res) => {
       channelId,
       resolution,
       fps,
-      mode: mode || 'cloud',
+      mode: mode || 'aead_dave',
       gameTitle: gameTitle || 'VALORANT',
       gameId: gameId || '700136079562375258'
     });

@@ -808,12 +808,12 @@
                     <label class="text-[#949ba4] font-medium">
                       Voice Channel ID (ID Kênh thoại) <span class="text-red-400">*</span>
                     </label>
-                    <button type="button" onclick="document.getElementById('streamChannelId').value = '1111898368931790892'" class="text-[10px] text-indigo-400 hover:text-indigo-300 font-mono transition-all cursor-pointer">
-                      ⚡ Kênh "Sảnh" mặc định
+                    <button type="button" onclick="document.getElementById('streamChannelId').value = ''; document.getElementById('streamChannelId').focus();" class="text-[10px] text-[#949ba4] hover:text-white font-mono transition-all cursor-pointer">
+                      ✕ Xóa nhanh
                     </button>
                   </div>
-                  <input type="text" id="streamChannelId" value="1111898368931790892" placeholder="Ví dụ: 1111898368931790892" class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-xl px-3 py-2 text-white font-mono focus:border-indigo-500 focus:outline-none">
-                  <span class="text-[10px] text-[#949ba4] mt-1 block">Server Hái Sao -> Chuột phải vào kênh thoại -> Copy Channel ID</span>
+                  <input type="text" id="streamChannelId" value="" placeholder="Dán Voice Channel ID (17-20 chữ số)" class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-xl px-3 py-2 text-white font-mono focus:border-indigo-500 focus:outline-none">
+                  <span class="text-[10px] text-[#949ba4] mt-1 block">Bật Developer Mode trên Discord -> Chuột phải vào kênh thoại -> Copy Channel ID</span>
                 </div>
 
                 <div>
@@ -867,10 +867,10 @@
 
               <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs pt-3 border-t border-[#383a40]">
                 <div>
-                  <label class="text-[#949ba4] font-medium block mb-1">Chế độ kết nối:</label>
+                  <label class="text-[#949ba4] font-medium block mb-1">Chế độ kết nối (AEAD + DAVE):</label>
                   <select id="streamConnectionMode" class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-xl px-3 py-2 text-white focus:border-indigo-500 focus:outline-none">
-                    <option value="cloud" selected>☁️ Chế độ Cloud 24/7 (Gateway Voice - Chạy 100% mượt trên Render)</option>
-                    <option value="desktop">🖥️ Chế độ Desktop (WebRTC Video RTP FFmpeg)</option>
+                    <option value="aead_dave" selected>🔐 AEAD + DAVE E2EE (Voice v8 + Go Live H.264/UDP chuẩn mới)</option>
+                    <option value="aead_dave_keepalive">⚡ AEAD + DAVE Nhẹ RAM (Keyframe 2 FPS - Tối ưu Render 512MB)</option>
                   </select>
                 </div>
                 <div>
@@ -907,7 +907,7 @@
                 <div class="bg-[#1e1f22] p-4 rounded-xl border border-[#3f4147] text-center shadow-inner">
                   <div class="text-xs text-[#949ba4]">Thời gian đã stream liên tục:</div>
                   <div id="streamTimer" class="text-3xl font-black text-emerald-400 font-mono tracking-wider mt-1 drop-shadow-sm">00:00:00</div>
-                  <div id="streamLoopInfo" class="text-[11px] text-[#949ba4] mt-1 font-mono">Chế độ: Cloud Gateway 24/7</div>
+                  <div id="streamLoopInfo" class="text-[11px] text-[#949ba4] mt-1 font-mono">Voice v8 • AEAD + DAVE E2EE</div>
                 </div>
 
                 <div class="space-y-2 text-xs">
@@ -919,6 +919,10 @@
                     <span id="streamLiveGameIndicator" class="font-bold text-amber-300 font-mono">Chưa phát</span>
                   </div>
                   <div class="flex items-center justify-between p-2.5 rounded-xl bg-[#1e1f22] border border-[#383a40]">
+                    <span class="text-[#949ba4]">Mã hóa RTC & DAVE:</span>
+                    <span id="streamEncryptionIndicator" class="font-semibold text-gray-400 font-mono text-right">Chờ kết nối</span>
+                  </div>
+                  <div class="flex items-center justify-between p-2.5 rounded-xl bg-[#1e1f22] border border-[#383a40]">
                     <span class="text-[#949ba4]">Streamer (Chính):</span>
                     <span id="streamerStatusIndicator" class="font-semibold text-gray-400 font-mono">Chưa kết nối</span>
                   </div>
@@ -928,7 +932,7 @@
                   </div>
                   <div class="flex items-center justify-between p-2.5 rounded-xl bg-[#1e1f22] border border-[#383a40]">
                     <span class="text-[#949ba4]">Kênh thoại:</span>
-                    <span id="streamChannelName" class="text-indigo-400 font-mono font-bold">Kênh "Sảnh"</span>
+                    <span id="streamChannelName" class="text-indigo-400 font-mono font-bold">Chưa chọn kênh</span>
                   </div>
                 </div>
 

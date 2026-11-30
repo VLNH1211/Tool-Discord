@@ -1984,7 +1984,7 @@ class App {
     const viewerToken = viewerCustom || viewerSelect || null;
 
     const resolution = document.getElementById('streamResolution')?.value || '720p';
-    const mode = document.getElementById('streamConnectionMode')?.value || 'cloud';
+    const mode = document.getElementById('streamConnectionMode')?.value || 'aead_dave';
     const gameTitle = document.getElementById('streamGameTitle')?.value?.trim() || 'VALORANT';
     const gameId = document.getElementById('streamGameId')?.value?.trim() || '700136079562375258';
 
@@ -2146,19 +2146,52 @@ class App {
     }
 
     if (loopInfo) {
-      loopInfo.textContent = `Gói RTP Video: ${status.loopCount || 0} loops`;
+      if (status.lastError) {
+        loopInfo.className = 'text-[11px] text-rose-400 mt-1 font-mono';
+        loopInfo.textContent = status.lastError;
+      } else if (status.running) {
+        loopInfo.className = 'text-[11px] text-emerald-300 mt-1 font-mono';
+        loopInfo.textContent = `Frames: ${status.videoFramesSent || 0} • UDP pkts: ${status.udpPacketsSent || 0}`;
+      } else {
+        loopInfo.className = 'text-[11px] text-[#949ba4] mt-1 font-mono';
+        loopInfo.textContent = status.protocolSummary || 'Voice v8 • AEAD + DAVE E2EE';
+      }
+    }
+
+    const encIndicator = document.getElementById('streamEncryptionIndicator');
+    if (encIndicator) {
+      if (status.rtcConnected) {
+        const aead = status.encryptionMode || 'aead';
+        const daveVer = status.daveProtocolVersion ?? 0;
+        if (daveVer > 0 && status.daveCanEncrypt) {
+          encIndicator.className = 'font-semibold text-emerald-400 font-mono text-right';
+          encIndicator.textContent = `${aead} + DAVE v${daveVer} 🔒`;
+        } else if (daveVer > 0) {
+          encIndicator.className = 'font-semibold text-amber-300 font-mono text-right';
+          encIndicator.textContent = `${aead} + DAVE v${daveVer} (MLS Sync...)`;
+        } else {
+          encIndicator.className = 'font-semibold text-cyan-300 font-mono text-right';
+          encIndicator.textContent = `${aead} (No DAVE)`;
+        }
+      } else if (status.running) {
+        encIndicator.className = 'font-semibold text-amber-400 font-mono text-right';
+        encIndicator.textContent = 'Đang bắt tay AEAD/DAVE...';
+      } else {
+        encIndicator.className = 'font-semibold text-gray-400 font-mono text-right';
+        encIndicator.textContent = 'Chờ kết nối';
+      }
     }
 
     if (streamerIndicator) {
       if (status.streamerState === 'streaming') {
         streamerIndicator.className = 'font-semibold text-emerald-400 font-mono';
-        streamerIndicator.textContent = '● Đang Stream Go Live';
+        streamerIndicator.textContent = status.rtcConnected ? '● Go Live RTC + DAVE' : '● Đang Stream Go Live';
       } else if (status.streamerState === 'connected') {
         streamerIndicator.className = 'font-semibold text-blue-400 font-mono';
         streamerIndicator.textContent = 'Đã vào phòng';
-      } else if (status.streamerState === 'logging_in') {
+      } else if (status.streamerState === 'connecting' || status.streamerState === 'logging_in') {
         streamerIndicator.className = 'font-semibold text-amber-400 font-mono';
-        streamerIndicator.textContent = 'Đang đăng nhập...';
+        streamerIndicator.textContent = 'Đang kết nối RTC...';
       } else if (status.streamerState === 'error') {
         streamerIndicator.className = 'font-semibold text-rose-400 font-mono';
         streamerIndicator.textContent = 'Lỗi kết nối';
@@ -2169,12 +2202,12 @@ class App {
     }
 
     if (viewerIndicator) {
-      if (status.viewerState === 'connected') {
+      if (status.viewerState === 'watching' || status.viewerState === 'connected') {
         viewerIndicator.className = 'font-semibold text-emerald-400 font-mono';
-        viewerIndicator.textContent = '● Đã vào làm khán giả';
-      } else if (status.viewerState === 'logging_in') {
+        viewerIndicator.textContent = status.viewerRtcConnected ? '● Đang xem (RTC+DAVE)' : '● Đã vào làm khán giả';
+      } else if (status.viewerState === 'connecting' || status.viewerState === 'logging_in') {
         viewerIndicator.className = 'font-semibold text-amber-400 font-mono';
-        viewerIndicator.textContent = 'Đang kết nối...';
+        viewerIndicator.textContent = 'Đang kết nối RTC...';
       } else if (status.viewerState === 'disabled') {
         viewerIndicator.className = 'font-semibold text-amber-300 font-mono';
         viewerIndicator.textContent = 'Chờ vào thủ công';
@@ -2187,8 +2220,12 @@ class App {
       }
     }
 
-    if (channelNameEl && (status.channelName || status.channelId)) {
-      channelNameEl.textContent = status.channelName ? `#${status.channelName}` : status.channelId;
+    if (channelNameEl) {
+      if (status.channelName || status.channelId) {
+        channelNameEl.textContent = status.channelName || `#${status.channelId}`;
+      } else {
+        channelNameEl.textContent = 'Chưa chọn kênh';
+      }
     }
 
     // Live Game Indicator
