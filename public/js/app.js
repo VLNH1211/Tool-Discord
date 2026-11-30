@@ -625,6 +625,107 @@ class App {
     this.showToast('Đã ngắt kết nối phiên Discord hiện tại.', 'info');
   }
 
+  getTokenHealthMeta(acc) {
+    const status = acc?.tokenStatus || 'unknown';
+    if (status === 'valid') {
+      return {
+        status: 'valid',
+        dotClass: 'bg-emerald-400',
+        avatarDotClass: 'bg-emerald-500 animate-pulse',
+        shortLabel: 'Còn hạn',
+        emoji: '🟢',
+        badgeText: acc.isActive ? '👑 CHÍNH • CÒN HẠN' : '👤 PHỤ • CÒN HẠN',
+        badgeClass: acc.isActive ? 'bg-emerald-500 text-white font-mono' : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-mono',
+        cardBorderClass: acc.isActive ? 'border-[#5865f2] shadow-xl shadow-indigo-500/10' : 'border-[#383a40]',
+        bannerClass: acc.isActive ? 'from-indigo-600 via-indigo-500 to-purple-600' : 'from-[#2c2d31] via-[#35373d] to-[#40434a]',
+        tokenPillClass: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
+        tokenTag: '(Còn hạn)'
+      };
+    }
+    if (status === 'expired') {
+      return {
+        status: 'expired',
+        dotClass: 'bg-rose-500 animate-pulse',
+        avatarDotClass: 'bg-rose-500 animate-pulse',
+        shortLabel: 'Hết hạn (401)',
+        emoji: '🔴',
+        badgeText: '🔴 TOKEN HẾT HẠN (401)',
+        badgeClass: 'bg-rose-600 text-white font-mono',
+        cardBorderClass: 'border-rose-500/80 shadow-xl shadow-rose-500/10',
+        bannerClass: 'from-rose-700/80 via-rose-600/70 to-red-700/80',
+        tokenPillClass: 'text-rose-300 bg-rose-500/15 border-rose-500/40',
+        tokenTag: '(Hết hạn)'
+      };
+    }
+    if (status === 'error') {
+      return {
+        status: 'error',
+        dotClass: 'bg-amber-400',
+        avatarDotClass: 'bg-amber-400',
+        shortLabel: 'Lỗi kiểm tra',
+        emoji: '🟡',
+        badgeText: '🟡 LỖI KIỂM TRA',
+        badgeClass: 'bg-amber-500/90 text-black font-mono',
+        cardBorderClass: 'border-amber-500/60',
+        bannerClass: 'from-amber-700/60 via-[#35373d] to-[#40434a]',
+        tokenPillClass: 'text-amber-300 bg-amber-500/10 border-amber-500/30',
+        tokenTag: '(Lỗi kiểm tra)'
+      };
+    }
+    return {
+      status: 'unknown',
+      dotClass: 'bg-amber-400',
+      avatarDotClass: acc?.isActive ? 'bg-amber-400' : 'bg-gray-500',
+      shortLabel: 'Chưa kiểm tra',
+      emoji: '🟡',
+      badgeText: acc?.isActive ? '👑 CHÍNH • CHƯA CHECK' : '👤 PHỤ • CHƯA CHECK',
+      badgeClass: 'bg-black/50 text-amber-200 border border-amber-400/30 font-mono',
+      cardBorderClass: acc?.isActive ? 'border-[#5865f2] shadow-xl shadow-indigo-500/10' : 'border-[#383a40]',
+      bannerClass: acc?.isActive ? 'from-indigo-600 via-indigo-500 to-purple-600' : 'from-[#2c2d31] via-[#35373d] to-[#40434a]',
+      tokenPillClass: 'text-amber-300 bg-amber-500/10 border-amber-500/20',
+      tokenTag: '(Chưa check)'
+    };
+  }
+
+  async verifyVaultTokens(accountId = null) {
+    const btnAll = document.getElementById('btnVerifyAllTokens');
+    if (btnAll && !accountId) {
+      btnAll.disabled = true;
+      btnAll.innerHTML = `<span class="inline-block animate-spin">↻</span><span>Đang quét Discord...</span>`;
+    }
+    try {
+      const res = await fetch('/api/accounts/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(accountId ? { accountId } : {})
+      });
+      const data = await res.json();
+      if (data.success) {
+        this.accounts = data.accounts || [];
+        if (data.user !== undefined) {
+          this.user = data.user;
+          this.hasDiscordToken = Boolean(data.user);
+        }
+        this.renderAccountsVault();
+        this.updateOnboardingBanner();
+        const s = data.summary || {};
+        this.showToast(
+          `Kiểm tra xong ${s.total || 0} Token: ${s.valid || 0} còn hạn 🟢, ${s.expired || 0} hết hạn 🔴`,
+          s.expired > 0 ? 'warn' : 'success'
+        );
+      } else {
+        this.showToast(data.message || 'Không kiểm tra được Token.', 'error');
+      }
+    } catch (e) {
+      this.showToast(`Lỗi kiểm tra Token: ${e.message}`, 'error');
+    } finally {
+      if (btnAll && !accountId) {
+        btnAll.disabled = false;
+        btnAll.innerHTML = `<span>🔍 Kiểm Tra Hạn Token</span>`;
+      }
+    }
+  }
+
   async switchAccount(accountId) {
     try {
       const res = await fetch('/api/accounts/switch', {
@@ -633,17 +734,22 @@ class App {
         body: JSON.stringify({ accountId })
       });
       const data = await res.json();
+      if (data.accounts) {
+        this.accounts = data.accounts;
+      }
       if (data.success) {
         this.user = data.profile;
         this.hasDiscordToken = true;
-        this.renderUserProfile(data.profile);
-        if (data.accounts) {
-          this.accounts = data.accounts;
-          this.renderAccountsVault();
-        }
+        this.renderAccountsVault();
         this.updateOnboardingBanner();
-        this.showToast(`Đã chuyển sang tài khoản Discord @${data.profile.username}!`, 'success');
+        this.showToast(`Đã chuyển sang tài khoản Discord @${data.profile.username} (Token còn hạn 🟢)!`, 'success');
       } else {
+        if (data.expired) {
+          this.user = null;
+          this.hasDiscordToken = false;
+        }
+        this.renderAccountsVault();
+        this.updateOnboardingBanner();
         this.showToast(data.message || 'Lỗi chuyển tài khoản.', 'error');
       }
     } catch (e) {
@@ -659,7 +765,6 @@ class App {
       this.accounts = data.accounts || [];
       this.user = data.user || null;
       this.hasDiscordToken = Boolean(this.user);
-      this.renderUserProfile(this.user);
       this.renderAccountsVault();
       this.updateOnboardingBanner();
       this.showToast('Đã xóa Token Discord khỏi tài khoản.', 'info');
@@ -669,7 +774,30 @@ class App {
   renderUserProfile(profile) {
     const area = document.getElementById('userProfileArea');
     if (!area) return;
+    const activeAcc = (this.accounts || []).find(a => a.isActive);
+
     if (!profile) {
+      if (activeAcc && activeAcc.tokenStatus === 'expired') {
+        const avatarUrl = activeAcc.avatar
+          ? `https://cdn.discordapp.com/avatars/${activeAcc.userId}/${activeAcc.avatar}.png?size=64`
+          : 'https://cdn.discordapp.com/embed/avatars/0.png';
+        area.innerHTML = `
+          <button id="btnExpiredRelogin" class="flex items-center space-x-2 bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/60 text-rose-200 px-3 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer" title="Token đã hết hạn hoặc bị đổi mật khẩu — Bấm để dán lại Token mới">
+            <img src="${avatarUrl}" class="w-6 h-6 rounded-full border border-rose-400/70 object-cover opacity-75">
+            <div class="flex flex-col text-left leading-tight">
+              <span class="max-w-[110px] truncate text-white">@${this.escapeHtml(activeAcc.username)}</span>
+              <span class="text-[10px] text-rose-300 font-mono flex items-center space-x-1">
+                <span class="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse inline-block"></span>
+                <span>Hết hạn • Dán lại</span>
+              </span>
+            </div>
+          </button>`;
+        document.getElementById('btnExpiredRelogin')?.addEventListener('click', () => {
+          this.openTokenModal(activeAcc.label || activeAcc.username, activeAcc.username);
+        });
+        return;
+      }
+
       area.innerHTML = `
         <button id="btnLoginModal" onclick="window.discordApp?.openTokenModal()" class="flex items-center space-x-2 bg-[#5865f2] hover:bg-[#4752c4] text-white px-4 py-2 rounded-lg font-bold text-xs sm:text-sm transition-all shadow-md hover:shadow-indigo-500/25 cursor-pointer">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"></path></svg>
@@ -683,16 +811,20 @@ class App {
       : 'https://cdn.discordapp.com/embed/avatars/0.png';
 
     const displayName = profile.global_name || profile.username;
+    const isExpired = activeAcc?.tokenStatus === 'expired';
 
     area.innerHTML = `
-      <div class="flex items-center space-x-2.5 bg-[#1e1f22] pl-2 pr-2.5 py-1 rounded-xl border border-[#383a40]">
-        <img src="${avatarUrl}" alt="Avatar" class="w-7 h-7 rounded-full border border-[#5865f2]/50 object-cover">
+      <div class="flex items-center space-x-2.5 bg-[#1e1f22] pl-2 pr-2.5 py-1 rounded-xl border ${isExpired ? 'border-rose-500/70' : 'border-[#383a40]'}">
+        <img src="${avatarUrl}" alt="Avatar" class="w-7 h-7 rounded-full border ${isExpired ? 'border-rose-500/70' : 'border-emerald-500/60'} object-cover">
         <div class="flex flex-col leading-tight">
           <div class="flex items-center space-x-1">
             <span class="text-xs font-bold text-white max-w-[100px] truncate">${this.escapeHtml(displayName)}</span>
             <span class="text-[10px] text-[#949ba4] font-mono">@${this.escapeHtml(profile.username)}</span>
           </div>
-          <span class="text-[10px] text-emerald-400 font-mono">Discord: Đã lưu</span>
+          <span class="text-[10px] ${isExpired ? 'text-rose-400' : 'text-emerald-400'} font-mono flex items-center space-x-1">
+            <span class="w-1.5 h-1.5 rounded-full ${isExpired ? 'bg-rose-500 animate-pulse' : 'bg-emerald-400'} inline-block"></span>
+            <span>${isExpired ? 'Token Hết Hạn (401)' : 'Token Còn Hạn'}</span>
+          </span>
         </div>
         <button id="btnLogout" title="Ngắt kết nối Discord hiện tại" class="ml-1 text-[#949ba4] hover:text-amber-400 p-1 rounded transition-colors cursor-pointer">
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
@@ -722,6 +854,7 @@ class App {
   }
 
   renderAccountsVault() {
+    this.renderUserProfile(this.user || null);
     this.renderNavbarAccountSwitcher();
     this.renderAccountCards();
 
@@ -731,9 +864,10 @@ class App {
       const curVal = viewerSelect.value;
       viewerSelect.innerHTML = '<option value="">-- Chọn từ Két tài khoản hoặc tự vào phòng --</option>';
       (this.accounts || []).forEach(acc => {
+        const meta = this.getTokenHealthMeta(acc);
         const opt = document.createElement('option');
         opt.value = acc.id;
-        opt.textContent = `${acc.label || acc.username} (@${acc.username}) ${acc.isActive ? '[👑 Chính]' : '[👤 Phụ]'}`;
+        opt.textContent = `${meta.emoji} ${acc.label || acc.username} (@${acc.username}) ${meta.status === 'expired' ? '[Hết hạn]' : (acc.isActive ? '[👑 Chính]' : '[👤 Phụ]')}`;
         viewerSelect.appendChild(opt);
       });
       if (curVal) viewerSelect.value = curVal;
@@ -745,9 +879,10 @@ class App {
       const curVal = playtimeSelect.value;
       playtimeSelect.innerHTML = '';
       (this.accounts || []).forEach(acc => {
+        const meta = this.getTokenHealthMeta(acc);
         const opt = document.createElement('option');
         opt.value = acc.id;
-        opt.textContent = `${acc.label || acc.username} (@${acc.username}) ${acc.isActive ? '[👑 Đang chọn]' : ''}`;
+        opt.textContent = `${meta.emoji} ${acc.label || acc.username} (@${acc.username}) ${meta.status === 'expired' ? '[Hết hạn]' : (acc.isActive ? '[👑 Đang chọn]' : '')}`;
         if (acc.isActive) opt.selected = true;
         playtimeSelect.appendChild(opt);
       });
@@ -760,9 +895,10 @@ class App {
       const curVal = questSelect.value;
       questSelect.innerHTML = '';
       (this.accounts || []).forEach(acc => {
+        const meta = this.getTokenHealthMeta(acc);
         const opt = document.createElement('option');
         opt.value = acc.id;
-        opt.textContent = `${acc.label || acc.username} (@${acc.username}) ${acc.isActive ? '[👑 Đang cày]' : ''}`;
+        opt.textContent = `${meta.emoji} ${acc.label || acc.username} (@${acc.username}) ${meta.status === 'expired' ? '[Hết hạn]' : (acc.isActive ? '[👑 Đang cày]' : '')}`;
         if (acc.isActive) opt.selected = true;
         questSelect.appendChild(opt);
       });
@@ -772,17 +908,19 @@ class App {
     // Update active labels
     const activeAcc = (this.accounts || []).find(a => a.isActive);
     if (activeAcc) {
+      const meta = this.getTokenHealthMeta(activeAcc);
+      const suffix = meta.status === 'expired' ? ' [Hết hạn]' : '';
       const playtimeUserLabel = document.getElementById('playtimeActiveUserLabel');
       if (playtimeUserLabel) {
-        playtimeUserLabel.textContent = `@${activeAcc.username} (${activeAcc.userId})`;
+        playtimeUserLabel.textContent = `@${activeAcc.username} (${activeAcc.userId})${suffix}`;
       }
       const streamerLabel = document.getElementById('streamerActiveUserLabel');
       if (streamerLabel) {
-        streamerLabel.textContent = `@${activeAcc.username} (${activeAcc.userId})`;
+        streamerLabel.textContent = `@${activeAcc.username} (${activeAcc.userId})${suffix}`;
       }
       const questActiveBadge = document.getElementById('questActiveAccountName');
       if (questActiveBadge) {
-        questActiveBadge.textContent = `@${activeAcc.username} (${activeAcc.userId})`;
+        questActiveBadge.textContent = `@${activeAcc.username} (${activeAcc.userId})${suffix}`;
       }
     }
   }
@@ -801,18 +939,22 @@ class App {
     nav.innerHTML = `
       <div class="flex items-center space-x-1.5">
         ${this.accounts.map(acc => {
+          const meta = this.getTokenHealthMeta(acc);
           const avatarUrl = acc.avatar
             ? `https://cdn.discordapp.com/avatars/${acc.userId}/${acc.avatar}.png?size=32`
             : 'https://cdn.discordapp.com/embed/avatars/0.png';
+          const btnStyle = acc.isActive
+            ? (meta.status === 'expired'
+              ? 'bg-rose-500/20 text-rose-200 border border-rose-500/80 shadow-sm'
+              : 'bg-[#5865f2] text-white shadow-sm ring-1 ring-indigo-300/40')
+            : (meta.status === 'expired'
+              ? 'bg-[#2b2d31] hover:bg-[#383a40] text-rose-300 border border-rose-500/50'
+              : 'bg-[#2b2d31] hover:bg-[#383a40] text-[#949ba4] hover:text-white');
           return `
-            <button class="nav-account-btn flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-              acc.isActive 
-                ? 'bg-[#5865f2] text-white shadow-sm ring-1 ring-indigo-300/40' 
-                : 'bg-[#2b2d31] hover:bg-[#383a40] text-[#949ba4] hover:text-white'
-            }" data-id="${acc.id}" title="Chuyển sang @${this.escapeHtml(acc.username)}">
-              <img src="${avatarUrl}" class="w-4 h-4 rounded-full object-cover">
+            <button class="nav-account-btn flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${btnStyle}" data-id="${acc.id}" title="@${this.escapeHtml(acc.username)} — ${meta.shortLabel}">
+              <img src="${avatarUrl}" class="w-4 h-4 rounded-full object-cover ${meta.status === 'expired' ? 'opacity-65 grayscale' : ''}">
               <span class="max-w-[70px] truncate">${this.escapeHtml(acc.username)}</span>
-              ${acc.isActive ? '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>' : ''}
+              <span class="w-2 h-2 rounded-full ${meta.dotClass}" title="${meta.shortLabel}"></span>
             </button>
           `;
         }).join('')}
@@ -849,6 +991,7 @@ class App {
     }
 
     container.innerHTML = this.accounts.map(acc => {
+      const meta = this.getTokenHealthMeta(acc);
       const avatarUrl = acc.avatar
         ? `https://cdn.discordapp.com/avatars/${acc.userId}/${acc.avatar}.png?size=128`
         : 'https://cdn.discordapp.com/embed/avatars/0.png';
@@ -856,17 +999,81 @@ class App {
       const isVerified = acc.verified !== false;
       const emailDisplay = acc.email || 'Chưa cung cấp';
       const phoneDisplay = acc.phone || 'Chưa liên kết SĐT';
+      const checkedTime = acc.lastCheckedAt
+        ? new Date(acc.lastCheckedAt).toLocaleTimeString('vi-VN', { hour12: false })
+        : null;
+
+      let tokenBoxHtml = '';
+      if (meta.status === 'valid') {
+        tokenBoxHtml = `
+          <div class="bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 px-3 py-1.5 rounded-xl flex items-center justify-between text-xs font-medium">
+            <span class="flex items-center space-x-1.5">
+              <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+              <span>Token còn hạn (${isVerified ? 'Email đã xác thực' : 'Chưa verify Gmail'})</span>
+            </span>
+            ${checkedTime ? `<span class="text-[10px] font-mono opacity-80">${checkedTime}</span>` : ''}
+          </div>
+        `;
+      } else if (meta.status === 'expired') {
+        tokenBoxHtml = `
+          <div class="bg-rose-500/15 text-rose-300 border border-rose-500/50 px-3 py-2 rounded-xl space-y-1 text-xs">
+            <div class="font-bold flex items-center justify-between">
+              <span class="flex items-center space-x-1.5"><span class="w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span><span>Token đã hết hạn / đổi mật khẩu</span></span>
+              ${checkedTime ? `<span class="text-[10px] font-mono opacity-80">${checkedTime}</span>` : ''}
+            </div>
+            <div class="text-[11px] text-rose-200/80">${this.escapeHtml(acc.tokenError || 'Discord trả về 401 Unauthorized. Hãy lấy Token mới dán lại.')}</div>
+          </div>
+        `;
+      } else {
+        tokenBoxHtml = `
+          <div class="bg-amber-500/10 text-amber-300 border border-amber-500/30 px-3 py-1.5 rounded-xl flex items-center justify-between text-xs">
+            <span class="flex items-center space-x-1.5">
+              <span class="w-2 h-2 rounded-full bg-amber-400"></span>
+              <span>${meta.status === 'error' ? this.escapeHtml(acc.tokenError || 'Lỗi kiểm tra') : 'Chưa kiểm tra hạn Token'}</span>
+            </span>
+            <button class="btn-card-verify text-[10px] font-mono underline hover:text-white cursor-pointer" data-id="${acc.id}">Kiểm tra</button>
+          </div>
+        `;
+      }
+
+      let primaryActionHtml = '';
+      if (meta.status === 'expired') {
+        primaryActionHtml = `
+          <button class="btn-card-relogin w-full bg-rose-600 hover:bg-rose-500 text-white py-2.5 rounded-xl text-xs font-bold transition-all shadow-md flex items-center justify-center space-x-1.5 cursor-pointer" data-id="${acc.id}">
+            <span>🔑 Dán lại Token mới cho @${this.escapeHtml(acc.username)}</span>
+          </button>
+        `;
+      } else if (!acc.isActive) {
+        primaryActionHtml = `
+          <button class="btn-card-switch w-full bg-[#5865f2] hover:bg-[#4752c4] text-white py-2.5 rounded-xl text-xs font-bold transition-all shadow-md flex items-center justify-center space-x-1.5 cursor-pointer" data-id="${acc.id}">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
+            <span>Kích hoạt làm Tài khoản chính</span>
+          </button>
+        `;
+      } else {
+        primaryActionHtml = `
+          <div class="w-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 py-2 rounded-xl text-xs font-bold text-center font-mono flex items-center justify-center space-x-1.5">
+            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+            <span>✓ ĐANG ĐIỀU KHIỂN CHÍNH</span>
+          </div>
+        `;
+      }
 
       return `
-        <div class="bg-[#242629] rounded-2xl border ${acc.isActive ? 'border-[#5865f2] shadow-xl shadow-indigo-500/10' : 'border-[#383a40]'} overflow-hidden flex flex-col justify-between transition-all hover:border-[#5865f2]/60">
+        <div class="bg-[#242629] rounded-2xl border ${meta.cardBorderClass} overflow-hidden flex flex-col justify-between transition-all hover:border-[#5865f2]/60">
           <!-- Banner Header -->
-          <div class="h-20 bg-gradient-to-r ${acc.isActive ? 'from-indigo-600 via-indigo-500 to-purple-600' : 'from-[#2c2d31] via-[#35373d] to-[#40434a]'} px-4 py-3 flex items-start justify-between relative">
-            <span class="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full shadow-sm flex items-center space-x-1 ${acc.isActive ? 'bg-emerald-500 text-white font-mono' : 'bg-black/50 text-indigo-200 font-mono'}">
-              <span>${acc.isActive ? '👑 TÀI KHOẢN CHÍNH' : '👤 TÀI KHOẢN PHỤ (CLONE)'}</span>
+          <div class="h-20 bg-gradient-to-r ${meta.bannerClass} px-4 py-3 flex items-start justify-between relative">
+            <span class="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full shadow-sm flex items-center space-x-1 ${meta.badgeClass}">
+              <span>${meta.badgeText}</span>
             </span>
-            <button class="btn-del-account bg-black/40 hover:bg-rose-600/80 text-gray-300 hover:text-white p-1.5 rounded-lg transition-colors cursor-pointer" data-id="${acc.id}" title="Xóa tài khoản khỏi danh sách">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
-            </button>
+            <div class="flex items-center space-x-1.5">
+              <button class="btn-card-verify bg-black/40 hover:bg-indigo-600/80 text-gray-200 hover:text-white px-2 py-1.5 rounded-lg text-[10px] font-mono transition-colors cursor-pointer" data-id="${acc.id}" title="Kiểm tra xem Token này còn hạn hay đã hết hạn">
+                🔍 Check
+              </button>
+              <button class="btn-del-account bg-black/40 hover:bg-rose-600/80 text-gray-300 hover:text-white p-1.5 rounded-lg transition-colors cursor-pointer" data-id="${acc.id}" title="Xóa tài khoản khỏi danh sách">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
+              </button>
+            </div>
           </div>
 
           <!-- Profile Body -->
@@ -874,8 +1081,8 @@ class App {
             <!-- Avatar & ID Badge Row -->
             <div class="flex items-end justify-between -mt-9">
               <div class="relative">
-                <img src="${avatarUrl}" class="w-16 h-16 rounded-2xl border-4 border-[#242629] object-cover shadow-xl bg-[#1e1f22]">
-                <span class="absolute bottom-1 right-1 w-3.5 h-3.5 rounded-full border-2 border-[#242629] ${acc.isActive ? 'bg-emerald-500 animate-pulse' : 'bg-gray-500'}"></span>
+                <img src="${avatarUrl}" class="w-16 h-16 rounded-2xl border-4 border-[#242629] object-cover shadow-xl bg-[#1e1f22] ${meta.status === 'expired' ? 'opacity-70 grayscale' : ''}">
+                <span class="absolute bottom-1 right-1 w-3.5 h-3.5 rounded-full border-2 border-[#242629] ${meta.avatarDotClass}" title="${meta.shortLabel}"></span>
               </div>
               <div class="bg-[#1e1f22] border border-[#3f4147] px-3 py-1.5 rounded-xl text-right shadow-sm mb-0.5">
                 <span class="text-[9px] text-[#949ba4] font-mono block uppercase tracking-wider">Discord ID</span>
@@ -889,25 +1096,14 @@ class App {
               <div class="text-xs text-indigo-400 font-mono font-bold">@${this.escapeHtml(acc.username)}</div>
             </div>
 
-            <!-- Email, Verified & Phone Block -->
+            <!-- Email, Token Status & Phone Block -->
             <div class="space-y-2 text-xs pt-2 border-t border-[#383a40]">
               <div class="flex items-center justify-between">
                 <span class="text-[#949ba4]">Hộp thư Email:</span>
                 <span class="font-mono text-white text-xs truncate max-w-[210px]" title="${this.escapeHtml(emailDisplay)}">${this.escapeHtml(emailDisplay)}</span>
               </div>
-              
-              <div>
-                ${isVerified 
-                  ? `<div class="bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 px-3 py-1.5 rounded-xl flex items-center space-x-1.5 font-medium text-xs">
-                      <svg class="w-4 h-4 shrink-0 text-emerald-400" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"></path></svg>
-                      <span>Email đã xác thực (Sẵn sàng 100%)</span>
-                    </div>` 
-                  : `<div class="bg-amber-500/10 text-amber-300 border border-amber-500/30 px-3 py-1.5 rounded-xl flex items-start space-x-1.5 text-xs">
-                      <svg class="w-4 h-4 shrink-0 mt-0.5 text-amber-400" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clip-rule="evenodd"></path></svg>
-                      <span>Vui lòng vào Gmail bấm xác thực để mở WebSocket Gateway!</span>
-                    </div>`
-                }
-              </div>
+
+              <div>${tokenBoxHtml}</div>
 
               <div class="flex items-center justify-between text-xs pt-0.5">
                 <span class="text-[#949ba4]">Số điện thoại:</span>
@@ -915,23 +1111,13 @@ class App {
               </div>
               <div class="flex items-center justify-between text-xs pt-0.5">
                 <span class="text-[#949ba4]">Token đã lưu:</span>
-                <span class="font-mono text-emerald-400 text-[11px] bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">${this.escapeHtml(acc.tokenPreview || 'Đã mã hóa')}</span>
+                <span class="font-mono text-[11px] px-2 py-0.5 rounded border ${meta.tokenPillClass}">${this.escapeHtml(acc.tokenPreview || 'Đã mã hóa')} ${meta.tokenTag}</span>
               </div>
             </div>
 
             <!-- Card Actions -->
             <div class="pt-3 border-t border-[#383a40] space-y-2">
-              ${!acc.isActive ? `
-                <button class="btn-card-switch w-full bg-[#5865f2] hover:bg-[#4752c4] text-white py-2.5 rounded-xl text-xs font-bold transition-all shadow-md flex items-center justify-center space-x-1.5 cursor-pointer" data-id="${acc.id}">
-                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
-                  <span>Kích hoạt làm Tài khoản chính</span>
-                </button>
-              ` : `
-                <div class="w-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 py-2 rounded-xl text-xs font-bold text-center font-mono flex items-center justify-center space-x-1.5">
-                  <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                  <span>✓ ĐANG ĐIỀU KHIỂN CHÍNH</span>
-                </div>
-              `}
+              ${primaryActionHtml}
               
               <div class="grid grid-cols-2 gap-2 text-xs">
                 <button class="btn-card-farm bg-[#1e1f22] hover:bg-[#383a40] text-indigo-300 hover:text-white py-2 px-2.5 rounded-xl border border-[#3f4147] transition-all font-semibold flex items-center justify-center space-x-1 cursor-pointer" data-id="${acc.id}">
@@ -950,6 +1136,17 @@ class App {
     // Attach card event listeners
     container.querySelectorAll('.btn-card-switch').forEach(btn => {
       btn.addEventListener('click', () => this.switchAccount(btn.dataset.id));
+    });
+
+    container.querySelectorAll('.btn-card-verify').forEach(btn => {
+      btn.addEventListener('click', () => this.verifyVaultTokens(btn.dataset.id));
+    });
+
+    container.querySelectorAll('.btn-card-relogin').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const acc = this.accounts.find(a => a.id === btn.dataset.id);
+        this.openTokenModal(acc?.label || acc?.username || '', acc?.username || '');
+      });
     });
 
     container.querySelectorAll('.btn-del-account').forEach(btn => {
@@ -2822,14 +3019,21 @@ class App {
   }
 
   // --- TOKEN MODAL ---
-  openTokenModal() {
+  openTokenModal(prefillLabel = '', forUsername = '') {
     const modal = document.getElementById('tokenModal');
     if (!modal) return;
     modal.classList.remove('hidden');
     const alertBox = document.getElementById('tokenModalAlert');
-    if (alertBox) alertBox.classList.add('hidden');
+    if (alertBox) {
+      if (forUsername) {
+        alertBox.className = 'text-xs p-3 rounded-xl border font-mono bg-amber-500/10 border-amber-500/30 text-amber-200 block mb-2';
+        alertBox.textContent = `🔑 Dán Token Discord mới cho @${forUsername} để thay thế Token đã hết hạn (401).`;
+      } else {
+        alertBox.classList.add('hidden');
+      }
+    }
     const labelInput = document.getElementById('inputAccountLabel');
-    if (labelInput) labelInput.value = '';
+    if (labelInput) labelInput.value = prefillLabel || '';
     const input = document.getElementById('inputUserToken');
     if (input) {
       input.value = '';

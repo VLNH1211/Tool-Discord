@@ -14,6 +14,9 @@ class AccountVault {
     }
     this.accounts.forEach(a => {
       a.isActive = (a.id === this.activeAccountId);
+      if (!a.tokenStatus) a.tokenStatus = 'unknown';
+      if (a.tokenError === undefined) a.tokenError = null;
+      if (a.lastCheckedAt === undefined) a.lastCheckedAt = null;
     });
   }
 
@@ -55,9 +58,33 @@ class AccountVault {
       verified: acc.verified !== undefined ? acc.verified : null,
       hasToken: Boolean(acc.token),
       tokenPreview: this._maskToken(acc.token),
+      tokenStatus: acc.tokenStatus || 'unknown',
+      tokenError: acc.tokenError || null,
+      lastCheckedAt: acc.lastCheckedAt || null,
       isActive: acc.id === this.activeAccountId,
       addedAt: acc.addedAt
     }));
+  }
+
+  async setTokenHealth(id, status, { error = null, profile = null } = {}) {
+    const acc = this.accounts.find(a => a.id === id);
+    if (!acc) return null;
+
+    acc.tokenStatus = status; // 'valid' | 'expired' | 'error' | 'unknown'
+    acc.tokenError = error || null;
+    acc.lastCheckedAt = new Date().toISOString();
+
+    if (profile && typeof profile === 'object') {
+      if (profile.username) acc.username = profile.username;
+      acc.global_name = profile.global_name || profile.username || acc.global_name;
+      if (profile.avatar !== undefined) acc.avatar = profile.avatar;
+      if (profile.email !== undefined) acc.email = profile.email;
+      if (profile.phone !== undefined) acc.phone = profile.phone;
+      if (profile.verified !== undefined) acc.verified = profile.verified;
+    }
+
+    await this.save();
+    return this.getAccounts().find(a => a.id === id) || null;
   }
 
   getAccountById(id) {
@@ -88,6 +115,9 @@ class AccountVault {
       verified: profile.verified !== undefined ? profile.verified : null,
       label: label || (existingIndex >= 0 ? this.accounts[existingIndex].label : null) || profile.username,
       addedAt: existingIndex >= 0 ? (this.accounts[existingIndex].addedAt || new Date().toISOString()) : new Date().toISOString(),
+      tokenStatus: 'valid',
+      tokenError: null,
+      lastCheckedAt: new Date().toISOString(),
       isActive: makeActive ? true : (existingIndex >= 0 ? this.accounts[existingIndex].isActive : false)
     };
 

@@ -19,6 +19,7 @@ class DiscordGatewayManager {
     this.currentActivity = null;
     this.gameStartTime = null;
     this.logger = null;
+    this.onAuthFailure = null;
 
     // Auto-Responder state
     this.autoResponder = {
@@ -82,6 +83,14 @@ class DiscordGatewayManager {
         this.clearHeartbeat();
         const reasonStr = reason ? reason.toString() : 'Normal';
         this.log(`Gateway disconnected. Code: ${code} - Reason: ${reasonStr}`, 'GATEWAY');
+        if (code === 4004) {
+          this.shouldReconnect = false;
+          this.log('🔴 Gateway từ chối xác thực (4004): Token Discord đã hết hạn hoặc bị đổi mật khẩu.', 'ERROR');
+          if (typeof this.onAuthFailure === 'function') {
+            try { this.onAuthFailure(this.token, reasonStr); } catch (_) {}
+          }
+          return;
+        }
         if (this.shouldReconnect) {
           this.scheduleReconnect();
         }

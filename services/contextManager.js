@@ -41,6 +41,20 @@ class UserContext {
       }
     };
 
+    this.gateway.onAuthFailure = async (failedToken, reasonStr) => {
+      const matched = this.accountVault.accounts.find(a => a.token === failedToken) || this.accountVault.getActiveAccount();
+      if (matched) {
+        await this.accountVault.setTokenHealth(matched.id, 'expired', {
+          error: `Token hết hạn hoặc mất xác thực Gateway (${reasonStr || '4004'})`
+        });
+        if (this.accountVault.activeAccountId === matched.id) {
+          this.taskManager.setUser(null, null, null);
+          this.taskManager.broadcastEvent('user_update', { user: null });
+        }
+        this.taskManager.broadcastEvent('accounts_update', this.accountVault.getAccounts());
+      }
+    };
+
     this.steamBooster.init();
     this._hydratingPromise = null;
     this._initialHydrationAttempted = false;
@@ -62,7 +76,9 @@ class UserContext {
       try {
         const res = await discordClient.getCurrentUser(activeAcc.token);
         if (res.success && res.data) {
+          await this.accountVault.setTokenHealth(activeAcc.id, 'valid', { error: null, profile: res.data });
           this.taskManager.setUser(activeAcc.token, res.data.analytics_token, res.data);
+          this.taskManager.broadcastEvent('accounts_update', this.accountVault.getAccounts());
           this.taskManager.addLog(
             `🔐 Đã tự động nạp Discord @${res.data.username} từ tài khoản web "${this.username}".`,
             'SUCCESS'
@@ -80,14 +96,24 @@ class UserContext {
           }
           return true;
         } else {
-          // Keep cached profile visible if Discord rate-limits or token needs refresh, log clear warning
+          const isExpired = res.status === 401;
+          await this.accountVault.setTokenHealth(activeAcc.id, isExpired ? 'expired' : 'error', {
+            error: isExpired ? 'Token đã hết hạn hoặc bị đổi mật khẩu (401).' : (res.message || 'Không kiểm tra được token')
+          });
+          if (isExpired) {
+            this.taskManager.setUser(null, null, null);
+            this.taskManager.broadcastEvent('user_update', { user: null });
+          }
+          this.taskManager.broadcastEvent('accounts_update', this.accountVault.getAccounts());
           this.taskManager.addLog(
-            `⚠️ Token Discord đã lưu (@${activeAcc.username}) không phản hồi (${res.message || '401'}). Vui lòng cập nhật Token mới nếu cần.`,
-            'WARN'
+            `⚠️ Token Discord đã lưu (@${activeAcc.username}) ${isExpired ? 'đã hết hạn/đổi mật khẩu (401)' : `lỗi kết nối (${res.message || res.status})`}. Vui lòng dán Token mới.`,
+            isExpired ? 'ERROR' : 'WARN'
           );
           return false;
         }
       } catch (e) {
+        await this.accountVault.setTokenHealth(activeAcc.id, 'error', { error: e.message });
+        this.taskManager.broadcastEvent('accounts_update', this.accountVault.getAccounts());
         this.taskManager.addLog(`⚠️ Lỗi nạp lại tài khoản Discord @${activeAcc.username}: ${e.message}`, 'WARN');
         return false;
       } finally {

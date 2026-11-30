@@ -277,6 +277,77 @@ app.get('/api/accounts', (req, res) => {
   res.json({ success: true, accounts: req.ctx.accountVault.getAccounts() });
 });
 
+app.post('/api/accounts/verify', async (req, res) => {
+  try {
+    const { accountId } = req.body || {};
+    const { taskManager, accountVault } = req.ctx;
+    const targets = accountId
+      ? accountVault.accounts.filter(a => a.id === accountId || a.userId === accountId)
+      : [...accountVault.accounts];
+
+    if (accountId && targets.length === 0) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản cần kiểm tra.' });
+    }
+
+    let valid = 0;
+    let expired = 0;
+    let error = 0;
+
+    for (let i = 0; i < targets.length; i++) {
+      const acc = targets[i];
+      if (!acc.token) {
+        await accountVault.setTokenHealth(acc.id, 'expired', { error: 'Thiếu Token.' });
+        expired++;
+        continue;
+      }
+
+      const check = await discordClient.getCurrentUser(acc.token);
+      if (check.success && check.data) {
+        await accountVault.setTokenHealth(acc.id, 'valid', { error: null, profile: check.data });
+        if (acc.isActive) {
+          taskManager.setUser(acc.token, check.data.analytics_token, check.data);
+          taskManager.broadcastEvent('user_update', { user: check.data });
+        }
+        valid++;
+      } else if (check.status === 401) {
+        await accountVault.setTokenHealth(acc.id, 'expired', {
+          error: 'Token đã hết hạn hoặc bị đổi mật khẩu (401).'
+        });
+        if (acc.isActive) {
+          taskManager.setUser(null, null, null);
+          taskManager.broadcastEvent('user_update', { user: null });
+        }
+        expired++;
+      } else {
+        await accountVault.setTokenHealth(acc.id, 'error', {
+          error: check.message || `Lỗi HTTP ${check.status || 'mạng'}`
+        });
+        error++;
+      }
+
+      if (i < targets.length - 1) {
+        await new Promise(r => setTimeout(r, 150));
+      }
+    }
+
+    const updatedAccounts = accountVault.getAccounts();
+    taskManager.broadcastEvent('accounts_update', updatedAccounts);
+    taskManager.addLog(
+      `🔍 Kiểm tra ${targets.length} Discord Token: ${valid} còn hạn, ${expired} hết hạn${error ? `, ${error} lỗi mạng` : ''}.`,
+      expired > 0 ? 'WARN' : 'SUCCESS'
+    );
+
+    res.json({
+      success: true,
+      summary: { total: targets.length, valid, expired, error },
+      accounts: updatedAccounts,
+      user: taskManager.user.profile
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
 app.post('/api/accounts/add', async (req, res) => {
   try {
     const { token, label } = req.body;
@@ -321,23 +392,55 @@ app.post('/api/accounts/switch', async (req, res) => {
     acc = await accountVault.setActiveAccount(acc.id);
     const effectiveToken = acc.token;
     if (!effectiveToken) {
-      return res.status(400).json({ success: false, message: 'Tài khoản này chưa có Token được lưu.' });
+      await accountVault.setTokenHealth(acc.id, 'expired', { error: 'Tài khoản này chưa có Token được lưu.' });
+      taskManager.setUser(null, null, null);
+      taskManager.broadcastEvent('user_update', { user: null });
+      taskManager.broadcastEvent('accounts_update', accountVault.getAccounts());
+      return res.status(400).json({
+        success: false,
+        expired: true,
+        message: 'Tài khoản này chưa có Token được lưu.',
+        accounts: accountVault.getAccounts()
+      });
     }
 
     taskManager.addLog(`Đang chuyển sang tài khoản Discord @${acc.username}...`, 'INFO');
     const result = await discordClient.getCurrentUser(effectiveToken);
     if (!result.success) {
-      return res.status(400).json({ success: false, message: 'Token Discord của tài khoản này đã hết hạn hoặc bị đổi mật khẩu.' });
+      const isExpired = result.status === 401;
+      await accountVault.setTokenHealth(acc.id, isExpired ? 'expired' : 'error', {
+        error: isExpired
+          ? 'Token Discord của tài khoản này đã hết hạn hoặc bị đổi mật khẩu.'
+          : (result.message || 'Lỗi xác thực Discord API.')
+      });
+      if (isExpired) {
+        taskManager.setUser(null, null, null);
+        taskManager.broadcastEvent('user_update', { user: null });
+      }
+      const updatedAccounts = accountVault.getAccounts();
+      taskManager.broadcastEvent('accounts_update', updatedAccounts);
+      taskManager.addLog(`❌ Chuyển sang @${acc.username} thất bại: Token ${isExpired ? 'đã hết hạn/đổi mật khẩu (401)' : result.message}`, 'ERROR');
+      return res.status(400).json({
+        success: false,
+        expired: isExpired,
+        message: isExpired
+          ? 'Token Discord của tài khoản này đã hết hạn hoặc bị đổi mật khẩu.'
+          : (result.message || 'Không thể kết nối Discord API.'),
+        accounts: updatedAccounts
+      });
     }
 
     const profile = result.data;
+    await accountVault.setTokenHealth(acc.id, 'valid', { error: null, profile });
     taskManager.setUser(effectiveToken, profile.analytics_token, profile);
+    const updatedAccounts = accountVault.getAccounts();
+    taskManager.broadcastEvent('accounts_update', updatedAccounts);
     taskManager.addLog(`Đã chuyển đổi sang tài khoản Discord @${profile.username} thành công!`, 'SUCCESS');
 
     res.json({
       success: true,
       profile,
-      accounts: accountVault.getAccounts()
+      accounts: updatedAccounts
     });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -354,8 +457,12 @@ app.delete('/api/accounts/:id', async (req, res) => {
     if (nextAcc && nextAcc.token) {
       const check = await discordClient.getCurrentUser(nextAcc.token);
       if (check.success) {
+        await accountVault.setTokenHealth(nextAcc.id, 'valid', { error: null, profile: check.data });
         taskManager.setUser(nextAcc.token, check.data.analytics_token, check.data);
       } else {
+        await accountVault.setTokenHealth(nextAcc.id, check.status === 401 ? 'expired' : 'error', {
+          error: check.status === 401 ? 'Token đã hết hạn hoặc bị đổi mật khẩu.' : check.message
+        });
         taskManager.setUser(null, null, null);
       }
     } else {
