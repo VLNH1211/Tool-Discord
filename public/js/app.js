@@ -2789,9 +2789,9 @@ class App {
       } else if (jobs.some(j => j.status === 'completed')) {
         const doneCount = jobs.filter(j => j.status === 'completed').length;
         banner.classList.remove('hidden');
-        if (titleEl) titleEl.textContent = `🎉 Hoàn thành ${doneCount} nhiệm vụ gần nhất cho @${runner?.username || 'tài khoản'}!`;
-        if (countBadge) countBadge.textContent = `100% Hoàn tất`;
-        if (timeProgress) timeProgress.textContent = `Bạn có thể bấm "🎁 Nhận Thưởng Ngay" hoặc kiểm tra trong Discord.`;
+        if (titleEl) titleEl.textContent = `✅ Đã hoàn thành ${doneCount} nhiệm vụ cho @${runner?.username || 'tài khoản'} — ĐÃ DỪNG HOÀN TOÀN 100%`;
+        if (countBadge) countBadge.textContent = `🛑 0 tiến trình ngầm`;
+        if (timeProgress) timeProgress.textContent = `Đã ngắt sạch kết nối Gateway & dừng mọi bộ đếm (không gửi thêm bất kỳ request nào lên Discord). Bạn có thể bấm Nhận Thưởng!`;
         if (progressBar) progressBar.style.width = '100%';
       } else {
         banner.classList.add('hidden');
@@ -3119,7 +3119,7 @@ class App {
     }
 
     const speedProfile = document.getElementById('questSpeedProfileSelect')?.value || 'safe_human';
-    const maxConcurrent = parseInt(document.getElementById('questMaxConcurrentSelect')?.value || '3', 10) || 3;
+    const maxConcurrent = parseInt(document.getElementById('questMaxConcurrentSelect')?.value || '1', 10) || 1;
     const autoClaim = Boolean(document.getElementById('questAutoClaimToggle')?.checked);
 
     try {
@@ -3227,6 +3227,34 @@ class App {
     if (clearBtn) {
       clearBtn.classList.toggle('hidden', syncedCount === 0);
     }
+
+    this.renderQuestRestrictionBanner(data);
+  }
+
+  renderQuestRestrictionBanner(data = {}) {
+    const alertEl = document.getElementById('questRestrictionAlert');
+    if (!alertEl) return;
+
+    const nowMs = Date.now();
+    const suspendedUntil = data.questAccessSuspendedUntil;
+    const enrollBlockedUntil = data.questEnrollmentBlockedUntil;
+
+    if (suspendedUntil && new Date(suspendedUntil).getTime() > nowMs) {
+      const endStr = new Date(suspendedUntil).toLocaleString('vi-VN');
+      alertEl.className = 'p-4 rounded-xl border text-xs font-semibold leading-relaxed bg-rose-500/15 border-rose-500/40 text-rose-200';
+      alertEl.textContent = `🚨 Tài khoản này đang bị Discord tạm đình chỉ quyền Nhiệm Vụ đến ${endStr}. Tool đã tự động khóa cày trên tài khoản này để bảo vệ nick — bạn có thể chuyển sang tài khoản khác ở ô chọn bên trên!`;
+      return;
+    }
+
+    if (enrollBlockedUntil && new Date(enrollBlockedUntil).getTime() > nowMs) {
+      const endStr = new Date(enrollBlockedUntil).toLocaleString('vi-VN');
+      alertEl.className = 'p-4 rounded-xl border text-xs font-semibold leading-relaxed bg-amber-500/15 border-amber-500/40 text-amber-200';
+      alertEl.textContent = `⏳ Tài khoản này đang trong thời gian chờ nhận nhiệm vụ mới đến ${endStr}.`;
+      return;
+    }
+
+    alertEl.className = 'hidden p-4 rounded-xl border text-xs font-medium leading-relaxed';
+    alertEl.textContent = '';
   }
 
   async copyQuestExtractorSnippet() {

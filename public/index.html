@@ -1610,17 +1610,17 @@
             <div class="md:col-span-4">
               <label class="block text-[11px] font-bold text-[#dbdee1] mb-1">🛡️ Tốc độ &amp; Chống phát hiện:</label>
               <select id="questSpeedProfileSelect" class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#5865f2] font-semibold">
-                <option value="safe_human" selected>🛡️ Chuẩn Người Thật (Video 30s -> ~34s, Game 25-32s)</option>
-                <option value="relaxed_stealth">🐢 Siêu Cẩn Trọng (Video 30s -> ~38s, Game 32-42s)</option>
+                <option value="safe_human" selected>🛡️ Chuẩn Người Thật (Video ~34s, Game nhịp 60s chuẩn Discord)</option>
+                <option value="relaxed_stealth">🐢 Siêu Cẩn Trọng (Chậm rãi + nghỉ 6-12s giữa mỗi nhiệm vụ)</option>
                 <option value="balanced_fast">⚡ Nhịp Nhanh 1.0x (Đúng thời gian thực, không vượt tốc)</option>
               </select>
             </div>
             <div class="md:col-span-3">
               <label class="block text-[11px] font-bold text-[#dbdee1] mb-1">⚡ Chạy song song tối đa:</label>
               <select id="questMaxConcurrentSelect" class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#5865f2] font-semibold">
-                <option value="2">2 nhiệm vụ cùng lúc</option>
-                <option value="3" selected>3 nhiệm vụ cùng lúc (Khuyên dùng)</option>
-                <option value="5">5 nhiệm vụ cùng lúc</option>
+                <option value="1" selected>1 nhiệm vụ / lượt — Tuần tự nối tiếp (An toàn nhất)</option>
+                <option value="2">2 nhiệm vụ cùng lúc (Tối đa 1 Video + 1 Game)</option>
+                <option value="3">3 nhiệm vụ cùng lúc</option>
               </select>
             </div>
           </div>
@@ -1676,6 +1676,9 @@
             </div>
           </details>
         </div>
+
+        <!-- Account Quest Restriction / Suspension Warning Banner -->
+        <div id="questRestrictionAlert" class="hidden p-4 rounded-xl border text-xs font-medium leading-relaxed"></div>
 
         <!-- Per-Account Summary Stats Strip -->
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1958,6 +1961,6 @@
   </div>
 
   <!-- Custom Scripts -->
-  <script src="/js/app.js?v=4.2.1"></script>
+  <script src="/js/app.js?v=4.2.2"></script>
 </body>
 </html>

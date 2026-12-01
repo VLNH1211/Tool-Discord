@@ -57,38 +57,44 @@ const SPEED_PROFILES = {
   safe_human: {
     id: 'safe_human',
     label: 'Chuẩn Người Thật (Khuyên dùng)',
-    description: 'Video 30s chạy ~33-36s • Game nhịp 25-32s/lần • Không bao giờ vượt tốc',
+    description: 'Video 30s chạy ~34-37s • Game nhịp chuẩn ~60s/lần • Tối đa 1 Video/lượt',
     enrollDelayRange: [1400, 2800],
     postEnrollDelayRange: [1800, 3200],
     staggerDelayRange: [2200, 3600],
-    videoIntervalRange: [8000, 12000],
+    interQuestCooldownRange: [3500, 7000],
+    videoIntervalRange: [9500, 14000],
     playbackFactorRange: [0.92, 0.98],
     completionBufferRange: [2500, 5000],
-    heartbeatIntervalRange: [25000, 32000],
+    heartbeatIntervalRange: [55000, 63000],
+    maxConcurrentVideos: 1,
   },
   relaxed_stealth: {
     id: 'relaxed_stealth',
     label: 'Siêu Cẩn Trọng (Chậm rãi)',
-    description: 'Video 30s chạy ~36-41s • Game nhịp 32-42s/lần • Trễ ngẫu nhiên cao',
+    description: 'Video 30s chạy ~37-42s • Game nhịp 60-68s/lần • Nghỉ 6-12s giữa mỗi nhiệm vụ',
     enrollDelayRange: [2200, 4000],
     postEnrollDelayRange: [2500, 4200],
     staggerDelayRange: [3000, 5000],
-    videoIntervalRange: [10000, 15000],
+    interQuestCooldownRange: [6000, 12000],
+    videoIntervalRange: [11000, 15500],
     playbackFactorRange: [0.86, 0.93],
     completionBufferRange: [4000, 7000],
-    heartbeatIntervalRange: [32000, 42000],
+    heartbeatIntervalRange: [60000, 68000],
+    maxConcurrentVideos: 1,
   },
   balanced_fast: {
     id: 'balanced_fast',
     label: 'Nhịp Nhanh Hợp Lệ (1.0x Thực Tế)',
-    description: 'Video 30s chạy ~32-33s • Game nhịp 20-24s/lần • Chuẩn 1.0x thời gian thực',
+    description: 'Video 1.0x thực tế • Game nhịp ~45-55s/lần • Không bao giờ vượt tốc',
     enrollDelayRange: [900, 1600],
     postEnrollDelayRange: [1000, 1800],
     staggerDelayRange: [1500, 2500],
-    videoIntervalRange: [6500, 9000],
+    interQuestCooldownRange: [400, 900],
+    videoIntervalRange: [7000, 10000],
     playbackFactorRange: [1.0, 1.0],
     completionBufferRange: [1500, 2500],
-    heartbeatIntervalRange: [20000, 24000],
+    heartbeatIntervalRange: [45000, 55000],
+    maxConcurrentVideos: 2,
   },
 };
 
@@ -164,6 +170,8 @@ class QuestService {
     this.accountClientIds = new Map();
     // Vault accountId -> Map<questId, rawQuestObject> imported from user client or quest share links
     this.syncedQuestsByAccount = new Map();
+    // Vault accountId -> { questAccessSuspendedUntil, questEnrollmentBlockedUntil }
+    this.accountRestrictions = new Map();
     // Vault accountId -> Runner state + live jobs
     this.runners = new Map();
     // Vault accountId -> Last normalized quest catalog cache
@@ -334,12 +342,14 @@ class QuestService {
         username: account.username,
         label: account.label || account.username,
         speedProfile: 'safe_human',
-        maxConcurrent: 3,
+        maxConcurrent: 1,
         autoClaim: false,
         jobs: new Map(),
         questGateway: null,
         gatewayToken: null,
         gatewayReadyPromise: null,
+        lastCompletedJobAt: 0,
+        fullyStoppedAt: null,
         _pumpActive: false,
       };
       this.runners.set(account.id, runner);
@@ -767,6 +777,26 @@ class QuestService {
       });
 
       const payload = res.data || {};
+      const suspendedUntil = payload.quest_access_suspended_until || null;
+      const enrollBlockedUntil = payload.quest_enrollment_blocked_until || null;
+      this.accountRestrictions.set(account.id, {
+        questAccessSuspendedUntil: suspendedUntil,
+        questEnrollmentBlockedUntil: enrollBlockedUntil,
+      });
+
+      if (suspendedUntil && new Date(suspendedUntil).getTime() > Date.now()) {
+        if (runner) {
+          const st = this.getRunnerStatus(account.id);
+          if (st.running) {
+            this.stopQuests(account.id);
+          }
+        }
+        this.log(
+          `🚨 [@${account.username}] Tài khoản đang bị Discord tạm đình chỉ quyền Nhiệm Vụ đến ${new Date(suspendedUntil).toLocaleString('vi-VN')}.`,
+          'WARN'
+        );
+      }
+
       const rawQuests = Array.isArray(payload.quests) ? payload.quests : [];
       const excludedIds = new Set(
         (Array.isArray(payload.excluded_quests) ? payload.excluded_quests : []).map((q) =>
@@ -827,7 +857,8 @@ class QuestService {
         counts,
         syncedCount: syncMap ? syncMap.size : 0,
         clientBuildNumber: this.currentBuildNumber,
-        questEnrollmentBlockedUntil: payload.quest_enrollment_blocked_until || null,
+        questAccessSuspendedUntil: suspendedUntil,
+        questEnrollmentBlockedUntil: enrollBlockedUntil,
         runnerStatus: this.getRunnerStatus(account.id),
       };
     } catch (error) {
@@ -846,7 +877,35 @@ class QuestService {
         counts: { uncompleted: 0, claimable: 0, claimed: 0, expired: 0, activeTotal: 0, total: 0 },
         syncedCount: this.syncedQuestsByAccount.get(account.id)?.size || 0,
         clientBuildNumber: this.currentBuildNumber,
+        questAccessSuspendedUntil: null,
+        questEnrollmentBlockedUntil: null,
       };
+    }
+  }
+
+  _checkAccountRestrictionsOrThrow(account, targetQuests = null) {
+    const restr = this.accountRestrictions.get(account.id);
+    if (!restr) return;
+
+    const nowMs = Date.now();
+    if (restr.questAccessSuspendedUntil && new Date(restr.questAccessSuspendedUntil).getTime() > nowMs) {
+      const dateStr = new Date(restr.questAccessSuspendedUntil).toLocaleDateString('vi-VN');
+      throw new Error(
+        `Tài khoản @${account.username} đang bị Discord tạm đình chỉ quyền Nhiệm Vụ đến ${dateStr}. Đã chặn chạy tự động để bảo vệ tài khoản!`
+      );
+    }
+
+    if (
+      Array.isArray(targetQuests) &&
+      targetQuests.length > 0 &&
+      targetQuests.every((q) => !q.enrolledAt) &&
+      restr.questEnrollmentBlockedUntil &&
+      new Date(restr.questEnrollmentBlockedUntil).getTime() > nowMs
+    ) {
+      const dateStr = new Date(restr.questEnrollmentBlockedUntil).toLocaleString('vi-VN');
+      throw new Error(
+        `Tài khoản @${account.username} đang bị tạm giới hạn nhận nhiệm vụ mới đến ${dateStr}.`
+      );
     }
   }
 
@@ -891,11 +950,13 @@ class QuestService {
         accountId,
         running: false,
         speedProfile: 'safe_human',
-        maxConcurrent: 3,
+        maxConcurrent: 1,
         autoClaim: false,
         activeCount: 0,
         queuedCount: 0,
         completedCount: 0,
+        gatewayConnected: false,
+        fullyStoppedAt: null,
         jobs: [],
       };
     }
@@ -917,6 +978,8 @@ class QuestService {
       activeCount,
       queuedCount,
       completedCount,
+      gatewayConnected: Boolean(runner.questGateway?.isConnected),
+      fullyStoppedAt: runner.fullyStoppedAt || null,
       jobs,
     };
   }
@@ -957,6 +1020,11 @@ class QuestService {
 
     if (activeGameJobs.length === 0) {
       if (runner.questGateway) {
+        try {
+          if (typeof runner.questGateway.clearPresence === 'function') {
+            runner.questGateway.clearPresence();
+          }
+        } catch {}
         try {
           runner.questGateway.disconnect();
         } catch {}
@@ -1011,7 +1079,7 @@ class QuestService {
   /**
    * Start farming 1 or multiple quests concurrently on a chosen Vault account.
    */
-  async startQuests(accountId = null, { questIds = [], speedProfile = 'safe_human', maxConcurrent = 3, autoClaim = false } = {}) {
+  async startQuests(accountId = null, { questIds = [], speedProfile = 'safe_human', maxConcurrent = 1, autoClaim = false } = {}) {
     const account = this._resolveVaultAccount(accountId);
     const runner = this._getOrCreateRunner(account);
 
@@ -1019,9 +1087,11 @@ class QuestService {
       throw new Error('Vui lòng chọn ít nhất 1 nhiệm vụ để cày.');
     }
 
+    this._checkAccountRestrictionsOrThrow(account);
+
     const profile = SPEED_PROFILES[speedProfile] ? SPEED_PROFILES[speedProfile] : SPEED_PROFILES.safe_human;
     runner.speedProfile = profile.id;
-    runner.maxConcurrent = Math.max(1, Math.min(5, parseInt(maxConcurrent, 10) || 3));
+    runner.maxConcurrent = Math.max(1, Math.min(3, parseInt(maxConcurrent, 10) || 1));
     runner.autoClaim = Boolean(autoClaim);
 
     // Clear stale finished/stopped entries before queueing fresh requests
@@ -1043,7 +1113,9 @@ class QuestService {
       catalog = fetched.quests;
     }
 
-    const queuedIds = [];
+    this._checkAccountRestrictionsOrThrow(account);
+
+    const eligibleQuests = [];
     for (const rawId of questIds) {
       const qid = String(rawId);
       const existing = runner.jobs.get(qid);
@@ -1059,9 +1131,19 @@ class QuestService {
         this.log(`⚠️ Bỏ qua "${q.questName}" (@${account.username}): ${q.unsupportedReason}`, 'WARN');
         continue;
       }
+      eligibleQuests.push(q);
+    }
 
-      runner.jobs.set(qid, {
-        questId: qid,
+    if (eligibleQuests.length === 0) {
+      throw new Error('Các nhiệm vụ được chọn đều đã hoàn thành, đang chạy hoặc chưa hỗ trợ.');
+    }
+
+    this._checkAccountRestrictionsOrThrow(account, eligibleQuests);
+
+    const queuedIds = [];
+    for (const q of eligibleQuests) {
+      runner.jobs.set(q.id, {
+        questId: q.id,
         questName: q.questName,
         gameTitle: q.gameTitle,
         applicationId: q.applicationId,
@@ -1071,6 +1153,7 @@ class QuestService {
         initialSeconds: q.currentSeconds || 0,
         currentSeconds: q.currentSeconds || 0,
         enrolledAt: q.enrolledAt,
+        expiresAt: q.expiresAt || null,
         trafficMetadataSealed: q.trafficMetadataSealed || null,
         playbackFactor: randomBetween(profile.playbackFactorRange[0], profile.playbackFactorRange[1]),
         status: 'queued',
@@ -1081,13 +1164,10 @@ class QuestService {
         updatedAt: Date.now(),
         abortController: new AbortController(),
       });
-      queuedIds.push(qid);
+      queuedIds.push(q.id);
     }
 
-    if (queuedIds.length === 0) {
-      throw new Error('Các nhiệm vụ được chọn đều đã hoàn thành, đang chạy hoặc chưa hỗ trợ.');
-    }
-
+    runner.fullyStoppedAt = null;
     this.log(
       `🚀 [@${account.username}] Đã xếp hàng ${queuedIds.length} nhiệm vụ (Tốc độ: ${profile.label}, Song song tối đa: ${runner.maxConcurrent}).`,
       'INFO'
@@ -1111,29 +1191,38 @@ class QuestService {
     runner._pumpActive = true;
 
     try {
-      let staggerIndex = 0;
       const runningPromises = new Set();
 
       const launchNext = () => {
         if (this._destroyed) return;
-        const activeJobsCount = Array.from(runner.jobs.values()).filter(
+        const activeJobs = Array.from(runner.jobs.values()).filter(
           (j) => j.status === 'running' || j.status === 'enrolling'
-        ).length;
+        );
+        const activeJobsCount = activeJobs.length;
+        let activeVideoCount = activeJobs.filter((j) => j.isVideo).length;
 
         let availableSlots = runner.maxConcurrent - activeJobsCount;
         if (availableSlots <= 0) return;
 
+        const profile = SPEED_PROFILES[runner.speedProfile] || SPEED_PROFILES.safe_human;
+        const maxVideos = profile.maxConcurrentVideos || 1;
+        let batchIdx = 0;
+
         for (const job of runner.jobs.values()) {
           if (availableSlots <= 0) break;
           if (job.status !== 'queued' || job.abortController.signal.aborted) continue;
+          if (job.isVideo && activeVideoCount >= maxVideos) continue;
 
           availableSlots--;
-          const profile = SPEED_PROFILES[runner.speedProfile] || SPEED_PROFILES.safe_human;
-          const initialStaggerMs =
-            staggerIndex === 0
-              ? 0
-              : randomInt(profile.staggerDelayRange[0], profile.staggerDelayRange[1]) * staggerIndex;
-          staggerIndex++;
+          if (job.isVideo) activeVideoCount++;
+
+          let initialStaggerMs = 0;
+          if (batchIdx > 0) {
+            initialStaggerMs = randomInt(profile.staggerDelayRange[0], profile.staggerDelayRange[1]) * batchIdx;
+          } else if (runner.lastCompletedJobAt > 0 && Array.isArray(profile.interQuestCooldownRange)) {
+            initialStaggerMs = randomInt(profile.interQuestCooldownRange[0], profile.interQuestCooldownRange[1]);
+          }
+          batchIdx++;
 
           job.status = 'enrolling';
           job.lastMessage = initialStaggerMs > 0 ? 'Đang chờ giãn nhịp an toàn...' : 'Đang khởi tạo...';
@@ -1156,6 +1245,17 @@ class QuestService {
       runner._kickPump = null;
       runner._pumpActive = false;
       await this._syncQuestGatewayPresence(account, runner).catch(() => {});
+      const stillHasPending = Array.from(runner.jobs.values()).some(
+        (j) => j.status === 'running' || j.status === 'enrolling' || j.status === 'queued'
+      );
+      if (!stillHasPending) {
+        runner.fullyStoppedAt = Date.now();
+        runner.lastCompletedJobAt = 0;
+        this.log(
+          `🛑 [@${account.username}] Đã hoàn tất danh sách — Không còn nhiệm vụ nào đang chạy. Đã ngắt sạch kết nối & dừng hoàn toàn 100% (0 tiến trình ngầm).`,
+          'INFO'
+        );
+      }
       this._broadcastUpdate(runner);
     }
   }
@@ -1268,6 +1368,7 @@ class QuestService {
         job.status = 'completed';
         job.currentSeconds = job.targetSeconds;
         job.lastMessage = 'Hoàn thành 100%!';
+        runner.lastCompletedJobAt = Date.now();
         this.log(`🎉 [@${account.username}] Đã cày xong 100% nhiệm vụ "${job.questName}"!`, 'SUCCESS');
 
         if (runner.autoClaim) {
@@ -1292,6 +1393,10 @@ class QuestService {
         job.error = msg;
         job.lastMessage = `Lỗi: ${msg}`;
         this.log(`❌ [@${account.username}] Lỗi khi cày "${job.questName}": ${msg}`, 'ERROR');
+
+        if (status === 403 || /suspend|ineligible|blocked/i.test(String(msg || ''))) {
+          this.stopQuests(account.id);
+        }
       }
       this._broadcastUpdate(runner);
     }
@@ -1300,6 +1405,7 @@ class QuestService {
   async _executeVideoLoop(account, runner, job, profile, signal) {
     const playStartWall = Date.now();
     const baseSec = Math.max(0, Math.min(job.targetSeconds, Math.floor(job.currentSeconds || 0)));
+    const maxRuntimeMs = Math.max(60000, (job.targetSeconds - baseSec) * 1800 + 45000);
     const headers =
       job.taskType === 'WATCH_VIDEO_ON_MOBILE'
         ? this.getMobileHeaders(account.token)
@@ -1319,6 +1425,13 @@ class QuestService {
 
     try {
       while (!signal.aborted && !job.completed) {
+        if (Date.now() - playStartWall > maxRuntimeMs) {
+          throw new Error('Quá thời gian an toàn tối đa cho video — Đã tự động dừng để bảo vệ tài khoản.');
+        }
+        if (job.expiresAt && new Date(job.expiresAt).getTime() <= Date.now()) {
+          throw new Error('Nhiệm vụ vừa hết hạn — Đã tự động dừng an toàn.');
+        }
+
         const wallElapsed = (Date.now() - playStartWall) / 1000;
         const effectiveTarget = baseSec + wallElapsed * job.playbackFactor;
 
@@ -1406,6 +1519,10 @@ class QuestService {
     const warmupOk = await sleepAbortable(randomInt(2000, 3200), signal);
     if (!warmupOk) return;
 
+    const loopStartWall = Date.now();
+    const maxRuntimeMs = Math.max(120000, (job.targetSeconds - (job.currentSeconds || 0)) * 1650 + 180000);
+    let stagnantHeartbeats = 0;
+    let heartbeatsSent = 0;
     let activityUseStreamKeyFallback = false;
 
     const buildHeartbeatBody = (isTerminal = false) => {
@@ -1441,6 +1558,14 @@ class QuestService {
 
     try {
       while (!signal.aborted && !job.completed) {
+        if (Date.now() - loopStartWall > maxRuntimeMs) {
+          throw new Error('Quá thời gian cày tối đa — Đã tự động dừng an toàn.');
+        }
+        if (job.expiresAt && new Date(job.expiresAt).getTime() <= Date.now()) {
+          throw new Error('Nhiệm vụ vừa hết hạn — Đã tự động dừng an toàn.');
+        }
+
+        const prevSeconds = job.currentSeconds || 0;
         let res;
         try {
           res = await this._postWithRateLimit(
@@ -1470,10 +1595,10 @@ class QuestService {
         }
         if (!res) return;
 
+        heartbeatsSent++;
         const data = res.data || {};
-        const srvVal = Number(
-          data.progress?.[job.taskType]?.value ?? data.stream_progress_seconds ?? job.currentSeconds
-        );
+        const rawSrvVal = data.progress?.[job.taskType]?.value ?? data.stream_progress_seconds;
+        const srvVal = rawSrvVal !== undefined && rawSrvVal !== null ? Number(rawSrvVal) : prevSeconds;
         const srvDone = Boolean(data.completed_at || data.progress?.[job.taskType]?.completed_at);
 
         job.currentSeconds = srvDone
@@ -1483,23 +1608,41 @@ class QuestService {
         this._broadcastUpdate(runner);
 
         if (srvDone || job.currentSeconds >= job.targetSeconds) {
-          // Send final terminal:true heartbeat gracefully
-          await this._postWithRateLimit(
-            `${this.apiBase}/quests/${job.questId}/heartbeat`,
-            buildHeartbeatBody(true),
-            headers,
-            signal,
-            `[@${account.username}][${job.questName}] Final-Heartbeat`
-          ).catch(() => {});
+          // Match Discord QuestProgressManager: stop immediately on completion without post-completion terminal heartbeat
           job.completed = true;
           job.currentSeconds = job.targetSeconds;
           return;
         }
 
-        const waitMs = randomInt(profile.heartbeatIntervalRange[0], profile.heartbeatIntervalRange[1]);
+        if (heartbeatsSent >= 2 && srvVal <= prevSeconds) {
+          stagnantHeartbeats++;
+          if (stagnantHeartbeats >= 3) {
+            throw new Error(
+              'Tiến độ nhiệm vụ không tăng sau 3 nhịp liên tiếp — Đã tự động dừng hẳn để tránh cảnh báo Discord!'
+            );
+          }
+        } else {
+          stagnantHeartbeats = 0;
+        }
+
+        const remainingSec = Math.max(1, job.targetSeconds - job.currentSeconds);
+        const baseWaitMs = randomInt(profile.heartbeatIntervalRange[0], profile.heartbeatIntervalRange[1]);
+        const waitMs =
+          remainingSec * 1000 < baseWaitMs
+            ? (remainingSec + randomInt(2, 5)) * 1000
+            : baseWaitMs;
         if (!(await sleepAbortable(waitMs, signal))) return;
       }
     } finally {
+      if (signal.aborted && !job.completed && heartbeatsSent > 0 && !this._destroyed) {
+        try {
+          await this.http.post(
+            `${this.apiBase}/quests/${job.questId}/heartbeat`,
+            buildHeartbeatBody(true),
+            { headers, timeout: 5000 }
+          );
+        } catch {}
+      }
       await this._syncQuestGatewayPresence(account, runner).catch(() => {});
     }
   }
@@ -1596,6 +1739,7 @@ class QuestService {
     this.runners.clear();
     this.questCatalogCache.clear();
     this.syncedQuestsByAccount.clear();
+    this.accountRestrictions.clear();
     this.accountClientIds.clear();
   }
 }
