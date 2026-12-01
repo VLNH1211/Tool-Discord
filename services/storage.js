@@ -532,6 +532,21 @@ class StorageService {
     return true;
   }
 
+  async updateUserRuntimePrefs(userId, patch) {
+    if (!userId || !patch || typeof patch !== 'object') return null;
+    this._runtimePrefQueue = (this._runtimePrefQueue || Promise.resolve()).then(async () => {
+      const existing = await this.getUserById(userId);
+      if (!existing) return null;
+      return this.updateUser(userId, {
+        runtimePrefs: {
+          ...(existing.runtimePrefs || {}),
+          ...patch,
+        },
+      });
+    });
+    return this._runtimePrefQueue;
+  }
+
   // --- LEGACY IMPORT & BACKUP/RESTORE ---
 
   async importLegacyDataIntoUser(userId) {
@@ -612,7 +627,8 @@ class StorageService {
           steamAccounts: Array.isArray(u.steamAccounts) ? u.steamAccounts : existing.steamAccounts,
           steamConfig: u.steamConfig || existing.steamConfig,
           playtimeStats: u.playtimeStats || existing.playtimeStats,
-          settings: u.settings || existing.settings
+          settings: u.settings || existing.settings,
+          runtimePrefs: u.runtimePrefs || existing.runtimePrefs || {}
         });
       } else {
         const created = await this.createUser({
@@ -628,7 +644,8 @@ class StorageService {
           steamAccounts: Array.isArray(u.steamAccounts) ? u.steamAccounts : [],
           steamConfig: u.steamConfig || {},
           playtimeStats: u.playtimeStats || {},
-          settings: u.settings || {}
+          settings: u.settings || {},
+          runtimePrefs: u.runtimePrefs || {}
         });
       }
       importedCount++;

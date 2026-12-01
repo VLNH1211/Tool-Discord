@@ -1136,7 +1136,15 @@ class TaskManager {
     if (!this.storage || !this.webUserId) return;
     const activePlaytime = enabled ? { running: true, config, updatedAt: new Date().toISOString() } : { running: false };
     this._saveQueue = this._saveQueue
-      .then(() => this.storage.updateUser(this.webUserId, { runtimePrefs: { activePlaytime } }))
+      .then(async () => {
+        if (typeof this.storage.updateUserRuntimePrefs === 'function') {
+          return this.storage.updateUserRuntimePrefs(this.webUserId, { activePlaytime });
+        }
+        const user = await this.storage.getUserById(this.webUserId);
+        return this.storage.updateUser(this.webUserId, {
+          runtimePrefs: { ...(user?.runtimePrefs || {}), activePlaytime }
+        });
+      })
       .catch(() => {});
   }
 

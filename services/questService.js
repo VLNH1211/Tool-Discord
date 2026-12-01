@@ -214,17 +214,22 @@ class QuestService {
   async _persistRegionPrefs() {
     if (!this.storage || !this.webUserId) return;
     try {
+      const questPrefs = {
+        regionMode: this.regionPrefs.regionMode,
+        vnAllowedIds: Array.from(this.regionPrefs.vnAllowedIds),
+        vnBlockedIds: Array.from(this.regionPrefs.vnBlockedIds),
+        vnSyncedAt: this.regionPrefs.vnSyncedAt,
+      };
+      if (typeof this.storage.updateUserRuntimePrefs === 'function') {
+        await this.storage.updateUserRuntimePrefs(this.webUserId, { questPrefs });
+        return;
+      }
       const user = await this.storage.getUserById(this.webUserId);
       if (!user) return;
       await this.storage.updateUser(this.webUserId, {
         runtimePrefs: {
           ...(user.runtimePrefs || {}),
-          questPrefs: {
-            regionMode: this.regionPrefs.regionMode,
-            vnAllowedIds: Array.from(this.regionPrefs.vnAllowedIds),
-            vnBlockedIds: Array.from(this.regionPrefs.vnBlockedIds),
-            vnSyncedAt: this.regionPrefs.vnSyncedAt,
-          },
+          questPrefs,
         },
       });
     } catch (err) {
