@@ -483,7 +483,13 @@ class DaveSessionManager extends EventEmitter {
     if (!this.session) throw new Error('DAVE session not initialized');
     const optype = payload.readUInt8(0);
     const recognized = Array.from(new Set([...connectedClients, this.userId]));
-    const { commit, welcome } = this.session.processProposals(optype, payload.subarray(1), recognized);
+    let res;
+    try {
+      res = this.session.processProposals(optype, payload.subarray(1), recognized);
+    } catch {
+      res = this.session.processProposals(optype, payload.subarray(1));
+    }
+    const { commit, welcome } = res || {};
     if (!commit) return null;
     return welcome ? Buffer.concat([commit, welcome]) : commit;
   }
@@ -518,12 +524,11 @@ class DaveSessionManager extends EventEmitter {
     }
   }
 
-  processWelcome(payload, connectedClients) {
+  processWelcome(payload) {
     if (!this.session) throw new Error('DAVE session not initialized');
     const transitionId = payload.readUInt16BE(0);
-    const recognized = Array.from(new Set([...connectedClients, this.userId]));
     try {
-      this.session.processWelcome(payload.subarray(2), recognized);
+      this.session.processWelcome(payload.subarray(2));
       this.session.prepareTransition(transitionId, this.session.protocolVersion);
       if (transitionId === 0) {
         this.reinitializing = false;
@@ -585,7 +590,12 @@ class DaveVoiceConnection extends EventEmitter {
     this.daveGroupId = String(opts.daveGroupId || opts.channelId);
     this.sessionId = opts.sessionId;
     this.token = opts.token;
-    this.endpoint = String(opts.endpoint || '').replace(/^wss?:\/\//, '').split(':')[0];
+    // CRITICAL: Preserve port on c-*.discord.media:PORT endpoints! Stripping port hits :443 wrong worker -> 4006!
+    this.endpoint = String(opts.endpoint || '')
+      .trim()
+      .replace(/^wss?:\/\//, '')
+      .replace(/\/+$/, '')
+      .replace(/:80$/, '');
     this.rtcConnectionId = opts.rtcConnectionId || crypto.randomUUID();
     this.enableVideo = Boolean(opts.enableVideo);
     this.isViewer = Boolean(opts.isViewer);
@@ -719,7 +729,7 @@ class DaveVoiceConnection extends EventEmitter {
       } catch {}
     }
 
-    const wsUrl = `wss://${this.endpoint}/?v=8&encoding=json`;
+    const wsUrl = `wss://${this.endpoint}/?v=8`;
     this._markStage(isResume ? 'ws_resuming' : 'ws_opening');
     this.logger(`[${this.label}] Đang mở Voice Gateway v8: ${wsUrl}`);
     const ws = new WebSocket(wsUrl, {
@@ -748,26 +758,13 @@ class DaveVoiceConnection extends EventEmitter {
           user_id: this.userId,
           session_id: this.sessionId,
           token: this.token,
+          video: true,
+          streams: [{ type: 'screen', rid: '100', quality: 100 }],
           max_dave_protocol_version: getMaxDaveProtocolVersion(),
         };
-        if (this.channelId) {
-          identify.channel_id = this.channelId;
-        }
-        if (this.enableVideo || this.isViewer) {
-          identify.video = true;
-        }
-        if (this.enableVideo && !this.isViewer) {
-          identify.streams = [
-            {
-              type: 'video',
-              rid: '100',
-              quality: 100,
-            },
-          ];
-        }
         const sessPreview = this.sessionId ? `${String(this.sessionId).slice(0, 8)}...` : 'none';
         this.logger(
-          `[${this.label}] Voice WS đã mở -> gửi Identify (srv=${this.serverId}, ch=${this.channelId || 'none'}, sess=${sessPreview}, dave_v=${identify.max_dave_protocol_version}, video=${Boolean(identify.video)})`
+          `[${this.label}] Voice WS đã mở -> gửi Identify (srv=${this.serverId}, ep=${this.endpoint}, sess=${sessPreview}, dave_v=${identify.max_dave_protocol_version})`
         );
         this._sendJson(VoiceOpcodes.Identify, identify);
       }
@@ -911,6 +908,14 @@ class DaveVoiceConnection extends EventEmitter {
         this.logger(
           `[${this.label}] Voice READY: UDP ${this.remoteIp}:${this.remotePort}, SSRC=${this.audioSsrc}, mode=${chosenMode} (hỗ trợ: ${this.availableModes.join(', ')})`
         );
+
+        // Initialize video state off first on READY (matches discord-video-stream BaseMediaConnection)
+        this._sendJson(VoiceOpcodes.Video, {
+          audio_ssrc: this.audioSsrc,
+          video_ssrc: 0,
+          rtx_ssrc: 0,
+          streams: [],
+        });
 
         this._performUdpHandshake(chosenMode).catch((err) => {
           this.logger(`[${this.label}] Lỗi UDP Handshake: ${err.message}`);
@@ -1129,17 +1134,8 @@ class DaveVoiceConnection extends EventEmitter {
 
         const selectPayload = {
           protocol: 'udp',
-          data: {
-            address: ip,
-            port,
-            mode: chosenMode,
-          },
-        };
-
-        if (this.enableVideo || this.isViewer) {
-          selectPayload.rtc_connection_id = this.rtcConnectionId;
-          selectPayload.codecs = [
-            { name: 'opus', type: 'audio', priority: 1000, payload_type: RTP_OPUS_PAYLOAD_TYPE, encode: true, decode: true },
+          codecs: [
+            { name: 'opus', type: 'audio', priority: 1000, payload_type: RTP_OPUS_PAYLOAD_TYPE },
             {
               name: 'H264',
               type: 'video',
@@ -1158,8 +1154,13 @@ class DaveVoiceConnection extends EventEmitter {
               encode: false,
               decode: true,
             },
-          ];
-        }
+          ],
+          data: {
+            address: ip,
+            port,
+            mode: chosenMode,
+          },
+        };
 
         this._markStage('select_protocol_sent');
         this._sendJson(VoiceOpcodes.SelectProtocol, selectPayload);
@@ -1311,8 +1312,8 @@ class DaveVoiceConnection extends EventEmitter {
         headerAndExt[13] = 0xde;
         headerAndExt[14] = 0x00;
         headerAndExt[15] = 0x01;
-        // 4-byte playout-delay extension element (ID=6, len-1=2 -> 0x62, min=0, max=0) -> ENCRYPTED with payload
-        headerAndExt[16] = 0x62;
+        // 4-byte playout-delay extension element (ID=5, len-1=2 -> 0x52, min=0, max=0) -> ENCRYPTED with payload
+        headerAndExt[16] = 0x52;
         headerAndExt[17] = 0x00;
         headerAndExt[18] = 0x00;
         headerAndExt[19] = 0x00;
