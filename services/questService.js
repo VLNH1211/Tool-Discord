@@ -150,6 +150,13 @@ function resolveQuestAssetUrl(questId, rawAsset) {
   return `https://cdn.discordapp.com/quests/${questId}/${rawAsset}`;
 }
 
+function sanitizeQuestText(rawText) {
+  if (!rawText || typeof rawText !== 'string') return null;
+  const trimmed = rawText.trim();
+  if (!trimmed || /^(placeholder|todo|n\/a)$/i.test(trimmed)) return null;
+  return trimmed;
+}
+
 class QuestService {
   constructor({ webUserId, accountVault, streamService = null, onStatusChange = null, onLog = null, apiBase = null, httpClient = null, createGateway = null } = {}) {
     this.webUserId = webUserId || 'default';
@@ -597,11 +604,11 @@ class QuestService {
       gameTitle,
       publisher,
       taskDescription:
-        chosenTask?.messages?.task_description ||
-        chosenTask?.messages?.task_title ||
-        chosenTask?.messages?.video_title ||
+        sanitizeQuestText(chosenTask?.messages?.task_description) ||
+        sanitizeQuestText(chosenTask?.messages?.task_title) ||
+        sanitizeQuestText(chosenTask?.messages?.video_title) ||
         (isVideo
-          ? `Xem video trong ${targetSeconds} giây`
+          ? `Xem video quảng cáo ${gameTitle} trong ${targetSeconds} giây`
           : `Chơi ${gameTitle} trong ${Math.round(targetSeconds / 60)} phút`),
       applicationId: applicationId ? String(applicationId) : null,
       taskType: chosenTaskType || 'UNKNOWN',

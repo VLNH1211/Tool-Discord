@@ -1,4 +1,4 @@
-// Discord Mission Control Suite v4.1.0 Pro - Multi-User Frontend Application Logic
+// Discord Mission Control Suite v4.2.3 Pro - Multi-User Frontend Application Logic
 
 class App {
   constructor() {

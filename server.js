@@ -26,7 +26,8 @@ app.use(express.json({ limit: '5mb' }));
 
 // Disable caching for frontend scripts and HTML so updates apply immediately
 app.use((req, res, next) => {
-  if (req.url.endsWith('.js') || req.url.endsWith('.html') || req.url === '/') {
+  const reqPath = req.path || '';
+  if (reqPath.endsWith('.js') || reqPath.endsWith('.html') || reqPath === '/') {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
@@ -41,6 +42,7 @@ app.use(express.static(path.join(__dirname, 'public'), { etag: false, maxAge: 0 
 app.get('/health', (req, res) => {
   res.json({
     status: 'healthy',
+    version: '4.2.3',
     uptime: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
     storageMode: storage.mode,
@@ -1168,7 +1170,7 @@ app.post('/api/admin/restore', requireAdmin, async (req, res) => {
 // --- SERVER STARTUP ---
 
 async function start() {
-  console.log('--- KHỞI ĐỘNG DISCORD ACCOUNT MANAGER & AUTOMATION SUITE v4.1.0 PRO (MULTI-USER) ---');
+  console.log('--- KHỞI ĐỘNG DISCORD ACCOUNT MANAGER & AUTOMATION SUITE v4.2.3 PRO (MULTI-USER) ---');
   await storage.init();
   await authService.bootstrapAdminFromEnv();
   await detectables.init();
@@ -1176,7 +1178,7 @@ async function start() {
 
   app.listen(PORT, () => {
     console.log(`\n================================================================`);
-    console.log(`[DISCORD SUITE v4.1.0 PRO] Multi-User Dashboard: http://localhost:${PORT}`);
+    console.log(`[DISCORD SUITE v4.2.3 PRO] Multi-User Dashboard: http://localhost:${PORT}`);
     console.log(`[STORAGE ENGINE] Mode: ${storage.mode.toUpperCase()}`);
     console.log(`================================================================\n`);
   });
