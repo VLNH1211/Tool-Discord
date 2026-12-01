@@ -19,6 +19,7 @@
   "license": "MIT",
   "type": "commonjs",
   "dependencies": {
+    "@lng2004/node-datachannel": "^0.33.6-20261104",
     "@snazzah/davey": "^0.2.0",
     "axios": "^1.21.0",
     "cors": "^2.8.6",

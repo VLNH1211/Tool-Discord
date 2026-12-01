@@ -98,7 +98,7 @@ class StreamService {
       elapsedSeconds: 0,
       lastError: null,
       // Real AEAD + DAVE protocol metrics
-      protocolSummary: `Voice v8 • AEAD (${SUPPORTED_ENCRYPTION_MODES[0] || 'none'}) • DAVE v${getMaxDaveProtocolVersion()}`,
+      protocolSummary: `Voice v8 • WebRTC DTLS-SRTP • DAVE v${getMaxDaveProtocolVersion()}`,
       rtcConnected: false,
       voiceRtcConnected: false,
       viewerRtcConnected: false,
