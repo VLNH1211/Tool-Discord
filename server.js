@@ -819,6 +819,29 @@ app.post('/api/quests/claim', async (req, res) => {
   }
 });
 
+app.post('/api/quests/sync', async (req, res) => {
+  try {
+    const { accountId, rawInput } = req.body || {};
+    const result = await req.ctx.questService.syncQuestsForAccount(accountId || null, { rawInput });
+    if (result.status === 401) {
+      req.ctx.taskManager.broadcastEvent('accounts_update', req.ctx.accountVault.getAccounts());
+    }
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+app.post('/api/quests/sync/clear', async (req, res) => {
+  try {
+    const { accountId } = req.body || {};
+    const result = await req.ctx.questService.clearSyncedQuests(accountId || null);
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
 // --- GAME DIVERSITY BOOSTER ---
 
 app.post('/api/diversity/start', async (req, res) => {

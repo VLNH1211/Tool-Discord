@@ -1,41 +1,44 @@
 const axios = require('axios');
+const crypto = require('crypto');
 const DiscordGatewayManager = require('./gateway');
 
 const DISCORD_API_BASE = 'https://discord.com/api/v9';
+const DEFAULT_DESKTOP_BUILD_NUMBER = 681930;
+const BUILD_REFRESH_TTL_MS = 6 * 60 * 60 * 1000;
 
-// Desktop Electron Client Profile (required by Discord for /quests/*/heartbeat, /enroll, /claim-reward)
+// Desktop Electron Client Profile (required by Discord for /quests/@me, /heartbeat, /enroll, /claim-reward)
 const DESKTOP_SUPER_PROPERTIES = {
   os: 'Windows',
   browser: 'Discord Client',
   release_channel: 'stable',
-  client_version: '1.0.9188',
-  os_version: '10.0.22631',
+  client_version: '1.0.9228',
+  os_version: '10.0.26100',
+  os_sdk_version: '26100',
   os_arch: 'x64',
   app_arch: 'x64',
   system_locale: 'vi',
   has_client_mods: false,
   browser_user_agent:
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/1.0.9188 Chrome/130.0.6723.191 Electron/33.4.0 Safari/537.36',
-  browser_version: '33.4.0',
-  client_build_number: 388142,
-  native_build_number: 60542,
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/1.0.9228 Chrome/138.0.7204.251 Electron/37.6.0 Safari/537.36',
+  browser_version: '37.6.0',
+  client_build_number: DEFAULT_DESKTOP_BUILD_NUMBER,
+  native_build_number: 72186,
   client_event_source: null,
 };
-const DESKTOP_SUPER_PROPERTIES_B64 = Buffer.from(JSON.stringify(DESKTOP_SUPER_PROPERTIES)).toString('base64');
 
 // Mobile iOS Client Profile (used strictly for WATCH_VIDEO_ON_MOBILE /video-progress calls)
 const MOBILE_SUPER_PROPERTIES = {
   os: 'iOS',
   browser: 'Discord iOS',
   release_channel: 'stable',
-  client_version: '268.0',
-  os_version: '18.2',
+  client_version: '320.0',
+  os_version: '18.3',
   os_arch: 'arm64',
   system_locale: 'vi',
-  browser_user_agent: 'Discord-iOS/268.0 (iPhone; iOS 18.2; Scale/3.00)',
-  browser_version: '268.0',
-  client_build_number: 71942,
-  native_build_number: 71942,
+  browser_user_agent: 'Discord-iOS/320.0 (iPhone; iOS 18.3; Scale/3.00)',
+  browser_version: '320.0',
+  client_build_number: 95420,
+  native_build_number: 95420,
   client_event_source: null,
 };
 const MOBILE_SUPER_PROPERTIES_B64 = Buffer.from(JSON.stringify(MOBILE_SUPER_PROPERTIES)).toString('base64');
@@ -152,6 +155,15 @@ class QuestService {
     this.http = httpClient || axios;
     this.createGateway = createGateway || (() => new DiscordGatewayManager());
 
+    // Live Discord desktop build number cache (refreshed lazily when targeting live Discord API)
+    this.currentBuildNumber = DEFAULT_DESKTOP_BUILD_NUMBER;
+    this._lastBuildCheckAt = 0;
+    this._buildCheckPromise = null;
+
+    // Vault accountId -> persistent session telemetry UUIDs for realistic client headers
+    this.accountClientIds = new Map();
+    // Vault accountId -> Map<questId, rawQuestObject> imported from user client or quest share links
+    this.syncedQuestsByAccount = new Map();
     // Vault accountId -> Runner state + live jobs
     this.runners = new Map();
     // Vault accountId -> Last normalized quest catalog cache
@@ -175,14 +187,40 @@ class QuestService {
       .trim();
   }
 
-  getDesktopHeaders(token) {
+  _getAccountClientIds(accountId = null) {
+    const key = accountId ? String(accountId) : '_default';
+    let entry = this.accountClientIds.get(key);
+    if (!entry) {
+      entry = {
+        clientLaunchId: crypto.randomUUID(),
+        heartbeatSessionId: crypto.randomUUID(),
+      };
+      this.accountClientIds.set(key, entry);
+    }
+    return entry;
+  }
+
+  buildDesktopSuperProperties(accountId = null) {
+    const ids = this._getAccountClientIds(accountId);
+    return {
+      ...DESKTOP_SUPER_PROPERTIES,
+      client_build_number: this.currentBuildNumber || DEFAULT_DESKTOP_BUILD_NUMBER,
+      client_launch_id: ids.clientLaunchId,
+      client_heartbeat_session_id: ids.heartbeatSessionId,
+    };
+  }
+
+  getDesktopHeaders(token, accountId = null) {
+    const propsB64 = Buffer.from(JSON.stringify(this.buildDesktopSuperProperties(accountId))).toString('base64');
     return {
       Authorization: this._cleanToken(token),
       'Content-Type': 'application/json',
       'User-Agent': DESKTOP_SUPER_PROPERTIES.browser_user_agent,
-      'X-Super-Properties': DESKTOP_SUPER_PROPERTIES_B64,
+      'X-Super-Properties': propsB64,
       'X-Discord-Locale': 'vi',
       'X-Discord-Timezone': 'Asia/Saigon',
+      'Accept-Language': 'vi,en-US;q=0.9,en;q=0.8',
+      'X-Debug-Options': 'bugReporterEnabled',
       Origin: 'https://discord.com',
       Referer: 'https://discord.com/quest-home',
       Accept: '*/*',
@@ -197,8 +235,73 @@ class QuestService {
       'X-Super-Properties': MOBILE_SUPER_PROPERTIES_B64,
       'X-Discord-Locale': 'vi',
       'X-Discord-Timezone': 'Asia/Saigon',
+      'Accept-Language': 'vi,en-US;q=0.9,en;q=0.8',
       Accept: '*/*',
     };
+  }
+
+  /**
+   * Lazily keep client_build_number aligned with live Discord desktop/web bundle (TTL 6h).
+   * Falls back silently to DEFAULT_DESKTOP_BUILD_NUMBER on timeout or offline mocks.
+   */
+  async _ensureLatestBuildNumber() {
+    if (this.apiBase !== DISCORD_API_BASE || this._destroyed) {
+      return this.currentBuildNumber;
+    }
+    if (this._lastBuildCheckAt > 0 && Date.now() - this._lastBuildCheckAt < BUILD_REFRESH_TTL_MS) {
+      return this.currentBuildNumber;
+    }
+    if (this._buildCheckPromise) {
+      return this._buildCheckPromise;
+    }
+
+    this._buildCheckPromise = (async () => {
+      try {
+        const loginRes = await this.http.get('https://discord.com/login', {
+          timeout: 4500,
+          headers: { 'User-Agent': DESKTOP_SUPER_PROPERTIES.browser_user_agent },
+        });
+        const html = typeof loginRes.data === 'string' ? loginRes.data : '';
+        const scripts = [...html.matchAll(/src="(\/assets\/[^"]+\.js)"/g)].map((m) => m[1]);
+        if (scripts.length === 0) return this.currentBuildNumber;
+
+        const webBundle = scripts.find((s) => /\/assets\/web\.[^/]+\.js/i.test(s));
+        const candidates = webBundle
+          ? [webBundle, ...scripts.slice(-4).reverse().filter((s) => s !== webBundle)]
+          : scripts.slice(-5).reverse();
+
+        for (const assetPath of candidates.slice(0, 4)) {
+          try {
+            const jsRes = await this.http.get(`https://discord.com${assetPath}`, {
+              timeout: 4500,
+              headers: { 'User-Agent': DESKTOP_SUPER_PROPERTIES.browser_user_agent },
+            });
+            const jsText = typeof jsRes.data === 'string' ? jsRes.data : '';
+            const m =
+              jsText.match(/buildNumber["':\s]+["']?(\d{6,7})["']?/) ||
+              jsText.match(/parseInt\("(\d{6,7})",10\)/);
+            if (m) {
+              const parsed = parseInt(m[1], 10);
+              if (Number.isFinite(parsed) && parsed >= 600000) {
+                if (parsed !== this.currentBuildNumber) {
+                  this.log(`🔄 Đã tự đồng bộ Discord client_build_number mới nhất: #${parsed}`, 'INFO');
+                }
+                this.currentBuildNumber = parsed;
+                return parsed;
+              }
+            }
+          } catch {}
+        }
+      } catch {
+        // Silent fallback so quest scanning never fails due to asset probe timeout
+      } finally {
+        this._lastBuildCheckAt = Date.now();
+        this._buildCheckPromise = null;
+      }
+      return this.currentBuildNumber;
+    })();
+
+    return this._buildCheckPromise;
   }
 
   _resolveVaultAccount(accountId = null) {
@@ -248,6 +351,139 @@ class QuestService {
     return runner;
   }
 
+  _coerceImportedQuestToRaw(item) {
+    if (!item || typeof item !== 'object') return null;
+
+    // Accept full quest object, Discord client QuestsStore camelCase object, OR bare config object from GET /quests/{id}
+    const hasNestedConfig = Boolean(item.config && typeof item.config === 'object');
+    const rawCfg = hasNestedConfig ? item.config : item;
+    if (!rawCfg || typeof rawCfg !== 'object') return null;
+
+    const questId = item.id || rawCfg.id;
+    const rawTasks =
+      rawCfg.task_config_v2?.tasks ||
+      rawCfg.taskConfigV2?.tasks ||
+      rawCfg.task_config?.tasks ||
+      null;
+    if (!questId || !rawTasks || typeof rawTasks !== 'object') return null;
+
+    const tasks = {};
+    for (const [key, t] of Object.entries(rawTasks)) {
+      if (!t || typeof t !== 'object') continue;
+      const tm = t.messages || {};
+      tasks[key] = {
+        ...t,
+        type: t.type || key,
+        target: t.target,
+        applications: t.applications,
+        external_ids: t.external_ids ?? t.externalIds,
+        event_name: t.event_name ?? t.eventName,
+        messages: t.messages
+          ? {
+              ...tm,
+              video_title: tm.video_title ?? tm.videoTitle,
+              task_title: tm.task_title ?? tm.taskTitle,
+              task_description: tm.task_description ?? tm.taskDescription,
+            }
+          : undefined,
+      };
+    }
+
+    const rawAssets = rawCfg.assets || {};
+    const rawMsgs = rawCfg.messages || {};
+    const rawRewardsCfg = rawCfg.rewards_config || rawCfg.rewardsConfig || {};
+    const rewards = Array.isArray(rawRewardsCfg.rewards)
+      ? rawRewardsCfg.rewards.map((r) => ({
+          ...r,
+          sku_id: r.sku_id ?? r.skuId,
+          asset: r.asset,
+          asset_video: r.asset_video ?? r.assetVideo,
+          orb_quantity: r.orb_quantity ?? r.orbQuantity,
+          premium_orb_quantity: r.premium_orb_quantity ?? r.premiumOrbQuantity,
+          messages: r.messages
+            ? {
+                ...r.messages,
+                name: r.messages.name,
+                name_with_article: r.messages.name_with_article ?? r.messages.nameWithArticle,
+              }
+            : undefined,
+        }))
+      : [];
+
+    const rawCosponsor = rawCfg.cosponsor_metadata || rawCfg.cosponsorMetadata || null;
+    const us = hasNestedConfig ? (item.user_status || item.userStatus || null) : null;
+    let normalizedUserStatus = null;
+    if (us && typeof us === 'object') {
+      const progressOut = {};
+      if (us.progress && typeof us.progress === 'object') {
+        for (const [pk, pv] of Object.entries(us.progress)) {
+          if (!pv || typeof pv !== 'object') continue;
+          progressOut[pk] = {
+            ...pv,
+            value: pv.value ?? 0,
+            event_name: pv.event_name ?? pv.eventName ?? pk,
+            completed_at: pv.completed_at ?? pv.completedAt ?? null,
+          };
+        }
+      }
+      normalizedUserStatus = {
+        user_id: us.user_id ?? us.userId ?? null,
+        quest_id: String(us.quest_id ?? us.questId ?? questId),
+        enrolled_at: us.enrolled_at ?? us.enrolledAt ?? null,
+        completed_at: us.completed_at ?? us.completedAt ?? null,
+        claimed_at: us.claimed_at ?? us.claimedAt ?? null,
+        stream_progress_seconds: us.stream_progress_seconds ?? us.streamProgressSeconds ?? 0,
+        progress: progressOut,
+      };
+    }
+
+    return {
+      id: String(questId),
+      preview: Boolean(item.preview),
+      traffic_metadata_sealed: item.traffic_metadata_sealed ?? item.trafficMetadataSealed ?? null,
+      config: {
+        id: String(rawCfg.id || questId),
+        config_version: rawCfg.config_version ?? rawCfg.configVersion ?? 2,
+        starts_at: rawCfg.starts_at ?? rawCfg.startsAt ?? null,
+        expires_at: rawCfg.expires_at ?? rawCfg.expiresAt ?? null,
+        features: Array.isArray(rawCfg.features) ? rawCfg.features : [],
+        application: rawCfg.application || null,
+        assets: {
+          ...rawAssets,
+          hero: rawAssets.hero,
+          hero_video: rawAssets.hero_video ?? rawAssets.heroVideo,
+          game_tile: rawAssets.game_tile ?? rawAssets.gameTile,
+          logotype: rawAssets.logotype,
+        },
+        messages: {
+          ...rawMsgs,
+          quest_name: rawMsgs.quest_name ?? rawMsgs.questName,
+          game_title: rawMsgs.game_title ?? rawMsgs.gameTitle,
+          game_publisher: rawMsgs.game_publisher ?? rawMsgs.gamePublisher,
+        },
+        task_config_v2: {
+          join_operator: rawCfg.task_config_v2?.join_operator ?? rawCfg.taskConfigV2?.joinOperator ?? 'or',
+          tasks,
+        },
+        rewards_config: {
+          assignment_method: rawRewardsCfg.assignment_method ?? rawRewardsCfg.assignmentMethod ?? 1,
+          rewards,
+          rewards_expire_at: rawRewardsCfg.rewards_expire_at ?? rawRewardsCfg.rewardsExpireAt ?? null,
+          platforms: rawRewardsCfg.platforms ?? [],
+        },
+        cosponsor_metadata: rawCosponsor
+          ? {
+              ...rawCosponsor,
+              name: rawCosponsor.name,
+              logotype: rawCosponsor.logotype,
+              redemption_instructions: rawCosponsor.redemption_instructions ?? rawCosponsor.redemptionInstructions,
+            }
+          : null,
+      },
+      user_status: normalizedUserStatus,
+    };
+  }
+
   /**
    * Normalize raw Discord Quest object and merge live job state if currently queued/running.
    */
@@ -280,8 +516,9 @@ class QuestService {
 
     const rawTarget = Number(chosenTask?.target || 0);
     const targetSeconds = rawTarget > 0 ? rawTarget : (isVideo ? 30 : 900);
-    const applicationId =
-      (chosenTask?.applications && chosenTask.applications[0]?.id) || app.id || null;
+    const taskApp = (chosenTask?.applications && chosenTask.applications[0]) || {};
+    const applicationId = taskApp.id || app.id || null;
+    const appName = app.name || taskApp.name || null;
 
     const us = rawQuest.user_status || null;
     const enrolledAt = us?.enrolled_at || null;
@@ -311,8 +548,8 @@ class QuestService {
     const now = new Date();
     const startsAt = cfg.starts_at ? new Date(cfg.starts_at) : null;
     const expiresAt = cfg.expires_at ? new Date(cfg.expires_at) : null;
-    const isNotStarted = Boolean(startsAt && startsAt > now);
-    const isExpired = Boolean(expiresAt && expiresAt <= now);
+    const isNotStarted = Boolean(startsAt && startsAt.getTime() > now.getTime());
+    const isExpired = Boolean(expiresAt && expiresAt.getTime() <= now.getTime());
 
     let statusCategory = 'uncompleted';
     if (claimedAt) {
@@ -323,13 +560,26 @@ class QuestService {
       statusCategory = 'expired';
     }
 
-    const questName = messages.quest_name || messages.game_title || app.name || 'Discord Quest';
-    const gameTitle = messages.game_title || app.name || questName;
+    const questName = messages.quest_name || messages.game_title || appName || 'Discord Quest';
+    const gameTitle = messages.game_title || appName || questName;
     const publisher =
-      cfg.cosponsor_metadata?.name || messages.game_publisher || app.name || 'Discord';
+      cfg.cosponsor_metadata?.name || messages.game_publisher || appName || 'Discord';
 
     const progressPercent =
       targetSeconds > 0 ? Math.min(100, Math.round((currentSeconds / targetSeconds) * 100)) : 0;
+
+    let unsupportedReason = null;
+    if (!isSupported) {
+      if (chosenTaskType === 'ACHIEVEMENT_IN_ACTIVITY') {
+        unsupportedReason = 'Cần mở Activity chơi mini-game tương tác trực tiếp trong Discord';
+      } else if (chosenTaskType === 'ACHIEVEMENT_IN_GAME') {
+        unsupportedReason = 'Cần đạt thành tựu trực tiếp trong game';
+      } else if (chosenTaskType === 'PLAY_ON_XBOX' || chosenTaskType === 'PLAY_ON_PLAYSTATION') {
+        unsupportedReason = 'Nhiệm vụ dành riêng cho máy Console (Xbox/PlayStation)';
+      } else {
+        unsupportedReason = `Loại nhiệm vụ ${chosenTaskType || 'này'} chưa hỗ trợ cày tự động từ xa`;
+      }
+    }
 
     return {
       id: questId,
@@ -339,6 +589,7 @@ class QuestService {
       taskDescription:
         chosenTask?.messages?.task_description ||
         chosenTask?.messages?.task_title ||
+        chosenTask?.messages?.video_title ||
         (isVideo
           ? `Xem video trong ${targetSeconds} giây`
           : `Chơi ${gameTitle} trong ${Math.round(targetSeconds / 60)} phút`),
@@ -347,9 +598,7 @@ class QuestService {
       availableTaskTypes: taskKeys,
       isVideo,
       supported: isSupported,
-      unsupportedReason: isSupported
-        ? null
-        : `Loại nhiệm vụ ${chosenTaskType || 'này'} chưa hỗ trợ cày tự động từ xa`,
+      unsupportedReason,
       targetSeconds,
       currentSeconds,
       progressPercent,
@@ -359,6 +608,7 @@ class QuestService {
       startsAt: cfg.starts_at || null,
       expiresAt: cfg.expires_at || null,
       statusCategory,
+      isSynced: Boolean(rawQuest._syncedFromLocal),
       orbQuantity,
       premiumOrbQuantity,
       rewardOrbs: rewardDisplayOrbs,
@@ -380,6 +630,7 @@ class QuestService {
       claimable: 0,
       claimed: 0,
       expired: 0,
+      activeTotal: 0,
       total: normalizedQuests.length,
     };
     for (const q of normalizedQuests) {
@@ -387,6 +638,7 @@ class QuestService {
         counts[q.statusCategory]++;
       }
     }
+    counts.activeTotal = counts.uncompleted + counts.claimable + counts.claimed;
     return counts;
   }
 
@@ -401,6 +653,106 @@ class QuestService {
   }
 
   /**
+   * Import hidden/cloud-filtered quests (from Discord Share Links or QuestsStore JSON)
+   * strictly for a chosen Vault account without reading or storing any user tokens.
+   */
+  async syncQuestsForAccount(accountId = null, { rawInput = '' } = {}) {
+    const account = this._resolveVaultAccount(accountId);
+    const trimmed = String(rawInput || '').trim();
+    if (!trimmed) {
+      throw new Error('Vui lòng dán ít nhất 1 Link nhiệm vụ hoặc dữ liệu JSON từ Discord Console.');
+    }
+
+    await this._ensureLatestBuildNumber();
+
+    let syncMap = this.syncedQuestsByAccount.get(account.id);
+    if (!syncMap) {
+      syncMap = new Map();
+      this.syncedQuestsByAccount.set(account.id, syncMap);
+    }
+
+    let importedCount = 0;
+    let firstFetchError = null;
+
+    if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+      let parsed;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        throw new Error('Dữ liệu JSON không hợp lệ. Vui lòng copy lại nguyên vẹn kết quả từ Discord Console.');
+      }
+
+      const items = Array.isArray(parsed)
+        ? parsed
+        : (Array.isArray(parsed.quests) ? parsed.quests : [parsed]);
+
+      for (const item of items) {
+        const raw = this._coerceImportedQuestToRaw(item);
+        if (raw && !raw.preview) {
+          syncMap.set(raw.id, raw);
+          importedCount++;
+        }
+      }
+    } else {
+      const idSet = new Set();
+      for (const m of trimmed.matchAll(/discord\.com\/quests\/(\d{16,22})/gi)) {
+        idSet.add(m[1]);
+      }
+      for (const m of trimmed.matchAll(/\b(\d{17,22})\b/g)) {
+        idSet.add(m[1]);
+      }
+
+      const questIds = Array.from(idSet).slice(0, 30);
+      const headers = this.getDesktopHeaders(account.token, account.id);
+
+      for (const qid of questIds) {
+        try {
+          const res = await this.http.get(`${this.apiBase}/quests/${qid}`, {
+            headers,
+            timeout: 10000,
+          });
+          const raw = this._coerceImportedQuestToRaw(res.data);
+          if (raw && !raw.preview) {
+            syncMap.set(raw.id, raw);
+            importedCount++;
+          }
+        } catch (err) {
+          const status = err.response?.status;
+          const msg = err.response?.data?.message || err.message;
+          await this._handleUnauthorizedAccount(account, status, msg);
+          if (status === 401) {
+            throw new Error(`Token tài khoản @${account.username} đã hết hạn (401).`);
+          }
+          if (!firstFetchError) firstFetchError = msg;
+          this.log(`⚠️ [@${account.username}] Không lấy được thông tin Quest ${qid}: ${msg}`, 'WARN');
+        }
+      }
+    }
+
+    if (importedCount === 0) {
+      throw new Error(
+        firstFetchError
+          ? `Không đồng bộ được nhiệm vụ nào (${firstFetchError}). Hãy thử dán JSON từ lệnh F12 trong Discord.`
+          : 'Không tìm thấy nhiệm vụ hợp lệ trong dữ liệu đã dán (hỗ trợ link discord.com/quests/... hoặc JSON từ Console).'
+      );
+    }
+
+    this.log(`🛰️ [@${account.username}] Đã đồng bộ thêm ${importedCount} nhiệm vụ từ máy người dùng.`, 'SUCCESS');
+    const refreshed = await this.fetchQuestsForAccount(account.id);
+    return {
+      ...refreshed,
+      importedCount,
+    };
+  }
+
+  async clearSyncedQuests(accountId = null) {
+    const account = this._resolveVaultAccount(accountId);
+    this.syncedQuestsByAccount.delete(account.id);
+    this.log(`🧹 [@${account.username}] Đã xóa bộ nhớ nhiệm vụ đồng bộ thủ công.`, 'INFO');
+    return this.fetchQuestsForAccount(account.id);
+  }
+
+  /**
    * Fetch all quests directly for ANY vault account without switching global activeAccountId.
    */
   async fetchQuestsForAccount(accountId = null) {
@@ -408,8 +760,9 @@ class QuestService {
     const runner = this.runners.get(account.id);
 
     try {
+      await this._ensureLatestBuildNumber();
       const res = await this.http.get(`${this.apiBase}/quests/@me`, {
-        headers: this.getDesktopHeaders(account.token),
+        headers: this.getDesktopHeaders(account.token, account.id),
         timeout: 12000,
       });
 
@@ -421,14 +774,30 @@ class QuestService {
         )
       );
 
-      const quests = [];
+      // Merge /quests/@me with per-account locally synced quests (server version takes precedence for user_status)
+      const mergedRawMap = new Map();
       for (const rq of rawQuests) {
+        if (rq && rq.id) {
+          mergedRawMap.set(String(rq.id), rq);
+        }
+      }
+      const syncMap = this.syncedQuestsByAccount.get(account.id);
+      if (syncMap && syncMap.size > 0) {
+        for (const [qid, syncedRaw] of syncMap.entries()) {
+          if (!mergedRawMap.has(qid) && !excludedIds.has(qid)) {
+            mergedRawMap.set(qid, { ...syncedRaw, _syncedFromLocal: true });
+          }
+        }
+      }
+
+      const quests = [];
+      for (const rq of mergedRawMap.values()) {
         const liveJob = runner ? runner.jobs.get(String(rq.id)) : null;
         const norm = this.normalizeQuest(rq, excludedIds, liveJob);
         if (norm) quests.push(norm);
       }
 
-      // Sort: running/queued first, then uncompleted, claimable, claimed, expired
+      // Sort: running/queued first -> category -> supported farmable tasks first -> video first
       const order = { uncompleted: 0, claimable: 1, claimed: 2, expired: 3 };
       quests.sort((a, b) => {
         const aActive = a.jobStatus === 'running' || a.jobStatus === 'enrolling' || a.jobStatus === 'queued';
@@ -437,6 +806,7 @@ class QuestService {
         if (order[a.statusCategory] !== order[b.statusCategory]) {
           return order[a.statusCategory] - order[b.statusCategory];
         }
+        if (a.supported !== b.supported) return a.supported ? -1 : 1;
         return (a.isVideo === b.isVideo) ? 0 : (a.isVideo ? -1 : 1);
       });
 
@@ -455,6 +825,8 @@ class QuestService {
         },
         quests,
         counts,
+        syncedCount: syncMap ? syncMap.size : 0,
+        clientBuildNumber: this.currentBuildNumber,
         questEnrollmentBlockedUntil: payload.quest_enrollment_blocked_until || null,
         runnerStatus: this.getRunnerStatus(account.id),
       };
@@ -471,7 +843,9 @@ class QuestService {
             ? `Token tài khoản @${account.username} đã hết hạn (401). Vui lòng cập nhật lại Token.`
             : `Lỗi tải danh sách nhiệm vụ cho @${account.username}: ${msg}`,
         quests: [],
-        counts: { uncompleted: 0, claimable: 0, claimed: 0, expired: 0, total: 0 },
+        counts: { uncompleted: 0, claimable: 0, claimed: 0, expired: 0, activeTotal: 0, total: 0 },
+        syncedCount: this.syncedQuestsByAccount.get(account.id)?.size || 0,
+        clientBuildNumber: this.currentBuildNumber,
       };
     }
   }
@@ -850,7 +1224,7 @@ class QuestService {
         const enrollRes = await this._postWithRateLimit(
           `${this.apiBase}/quests/${job.questId}/enroll`,
           enrollBody,
-          this.getDesktopHeaders(account.token),
+          this.getDesktopHeaders(account.token, account.id),
           signal,
           `[@${account.username}][${job.questName}] Enroll`
         );
@@ -929,7 +1303,7 @@ class QuestService {
     const headers =
       job.taskType === 'WATCH_VIDEO_ON_MOBILE'
         ? this.getMobileHeaders(account.token)
-        : this.getDesktopHeaders(account.token);
+        : this.getDesktopHeaders(account.token, account.id);
 
     // Smooth UI ticker updates local elapsed counter once per second without spamming HTTP
     const uiTicker = setInterval(() => {
@@ -1032,6 +1406,8 @@ class QuestService {
     const warmupOk = await sleepAbortable(randomInt(2000, 3200), signal);
     if (!warmupOk) return;
 
+    let activityUseStreamKeyFallback = false;
+
     const buildHeartbeatBody = (isTerminal = false) => {
       if (job.taskType === 'STREAM_ON_DESKTOP') {
         const activeStreamKey =
@@ -1047,10 +1423,12 @@ class QuestService {
       }
       if (job.taskType === 'PLAY_ACTIVITY') {
         const body = {
-          stream_key: `call:${account.userId}:1`,
           terminal: Boolean(isTerminal),
         };
         if (job.applicationId) body.application_id = String(job.applicationId);
+        if (activityUseStreamKeyFallback || !job.applicationId) {
+          body.stream_key = `call:${account.userId}:1`;
+        }
         return body;
       }
       return {
@@ -1059,17 +1437,37 @@ class QuestService {
       };
     };
 
-    const headers = this.getDesktopHeaders(account.token);
+    const headers = this.getDesktopHeaders(account.token, account.id);
 
     try {
       while (!signal.aborted && !job.completed) {
-        const res = await this._postWithRateLimit(
-          `${this.apiBase}/quests/${job.questId}/heartbeat`,
-          buildHeartbeatBody(false),
-          headers,
-          signal,
-          `[@${account.username}][${job.questName}] Heartbeat`
-        );
+        let res;
+        try {
+          res = await this._postWithRateLimit(
+            `${this.apiBase}/quests/${job.questId}/heartbeat`,
+            buildHeartbeatBody(false),
+            headers,
+            signal,
+            `[@${account.username}][${job.questName}] Heartbeat`
+          );
+        } catch (hbErr) {
+          if (
+            job.taskType === 'PLAY_ACTIVITY' &&
+            !activityUseStreamKeyFallback &&
+            hbErr.response?.status === 400
+          ) {
+            activityUseStreamKeyFallback = true;
+            res = await this._postWithRateLimit(
+              `${this.apiBase}/quests/${job.questId}/heartbeat`,
+              buildHeartbeatBody(false),
+              headers,
+              signal,
+              `[@${account.username}][${job.questName}] Heartbeat`
+            );
+          } else {
+            throw hbErr;
+          }
+        }
         if (!res) return;
 
         const data = res.data || {};
@@ -1157,7 +1555,7 @@ class QuestService {
       const res = await this.http.post(
         `${this.apiBase}/quests/${questId}/claim-reward`,
         { platform: 0, location: 11 },
-        { headers: this.getDesktopHeaders(account.token), timeout: 12000 }
+        { headers: this.getDesktopHeaders(account.token, account.id), timeout: 12000 }
       );
       this.log(`🎁 [@${account.username}] Đã nhận thưởng Quest ${questId} thành công!`, 'SUCCESS');
       return { success: true, data: res.data };
@@ -1196,6 +1594,9 @@ class QuestService {
       }
     }
     this.runners.clear();
+    this.questCatalogCache.clear();
+    this.syncedQuestsByAccount.clear();
+    this.accountClientIds.clear();
   }
 }
 
@@ -1204,6 +1605,7 @@ module.exports = {
   SPEED_PROFILES,
   TASK_PRIORITY,
   SUPPORTED_TASK_TYPES,
+  DEFAULT_DESKTOP_BUILD_NUMBER,
   DESKTOP_SUPER_PROPERTIES,
   MOBILE_SUPER_PROPERTIES,
 };
