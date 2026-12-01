@@ -42,7 +42,7 @@ app.use(express.static(path.join(__dirname, 'public'), { etag: false, maxAge: 0 
 app.get('/health', (req, res) => {
   res.json({
     status: 'healthy',
-    version: '4.2.3',
+    version: '4.2.4',
     uptime: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
     storageMode: storage.mode,
@@ -823,8 +823,11 @@ app.post('/api/quests/claim', async (req, res) => {
 
 app.post('/api/quests/sync', async (req, res) => {
   try {
-    const { accountId, rawInput } = req.body || {};
-    const result = await req.ctx.questService.syncQuestsForAccount(accountId || null, { rawInput });
+    const { accountId, rawInput, mode } = req.body || {};
+    const result = await req.ctx.questService.syncQuestsForAccount(accountId || null, {
+      rawInput,
+      mode: mode || 'merge',
+    });
     if (result.status === 401) {
       req.ctx.taskManager.broadcastEvent('accounts_update', req.ctx.accountVault.getAccounts());
     }
@@ -839,6 +842,38 @@ app.post('/api/quests/sync/clear', async (req, res) => {
     const { accountId } = req.body || {};
     const result = await req.ctx.questService.clearSyncedQuests(accountId || null);
     res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+app.post('/api/quests/region', async (req, res) => {
+  try {
+    const { accountId, regionMode, clearAllowlist } = req.body || {};
+    if (clearAllowlist) {
+      await req.ctx.questService.clearVnRegionFilter();
+    } else if (regionMode) {
+      await req.ctx.questService.setRegionMode(regionMode);
+    }
+    if (accountId) {
+      const refreshed = await req.ctx.questService.fetchQuestsForAccount(accountId);
+      return res.json(refreshed);
+    }
+    res.json({ success: true, regionConfig: req.ctx.questService.getRegionConfig() });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+app.post('/api/quests/region/exclude', async (req, res) => {
+  try {
+    const { accountId, questId, exclude } = req.body || {};
+    const updateRes = await req.ctx.questService.toggleExcludeQuestRegion(questId, exclude !== false);
+    if (accountId) {
+      const refreshed = await req.ctx.questService.fetchQuestsForAccount(accountId);
+      return res.json({ ...refreshed, regionConfig: updateRes.regionConfig });
+    }
+    res.json(updateRes);
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });
   }
@@ -1170,7 +1205,7 @@ app.post('/api/admin/restore', requireAdmin, async (req, res) => {
 // --- SERVER STARTUP ---
 
 async function start() {
-  console.log('--- KHỞI ĐỘNG DISCORD ACCOUNT MANAGER & AUTOMATION SUITE v4.2.3 PRO (MULTI-USER) ---');
+  console.log('--- KHỞI ĐỘNG DISCORD ACCOUNT MANAGER & AUTOMATION SUITE v4.2.4 PRO (MULTI-USER) ---');
   await storage.init();
   await authService.bootstrapAdminFromEnv();
   await detectables.init();
@@ -1178,7 +1213,7 @@ async function start() {
 
   app.listen(PORT, () => {
     console.log(`\n================================================================`);
-    console.log(`[DISCORD SUITE v4.2.3 PRO] Multi-User Dashboard: http://localhost:${PORT}`);
+    console.log(`[DISCORD SUITE v4.2.4 PRO] Multi-User Dashboard: http://localhost:${PORT}`);
     console.log(`[STORAGE ENGINE] Mode: ${storage.mode.toUpperCase()}`);
     console.log(`================================================================\n`);
   });

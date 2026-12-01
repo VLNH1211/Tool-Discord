@@ -161,7 +161,7 @@
         <div>
           <div class="flex items-center space-x-2">
             <h1 class="text-white font-black text-lg tracking-wide">Discord Mission Control</h1>
-            <span class="bg-[#5865f2]/20 text-[#5865f2] border border-[#5865f2]/40 text-xs px-2.5 py-0.5 rounded-full font-mono font-bold">Suite v4.2.3 Pro</span>
+            <span class="bg-[#5865f2]/20 text-[#5865f2] border border-[#5865f2]/40 text-xs px-2.5 py-0.5 rounded-full font-mono font-bold">Suite v4.2.4 Pro</span>
           </div>
           <p class="text-xs text-[#949ba4]">Hệ thống đa người dùng &amp; lưu trữ Token bảo mật theo tài khoản</p>
         </div>
@@ -358,7 +358,7 @@
             </div>
             <div class="flex items-center justify-between text-[11px]">
               <span class="text-[#949ba4]">Phiên bản:</span>
-              <span class="text-indigo-300 font-mono font-bold">Suite v4.2.3 Pro</span>
+              <span class="text-indigo-300 font-mono font-bold">Suite v4.2.4 Pro</span>
             </div>
           </div>
         </div>
@@ -1625,7 +1625,7 @@
             </div>
           </div>
 
-          <!-- Anti-detection note + Auto-Claim toggle + Active background accounts strip -->
+          <!-- Anti-detection note + Auto-Claim toggle -->
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] bg-[#242629] px-3.5 py-2.5 rounded-xl border border-[#383a40]">
             <div class="text-[#b5bac1]">
               🔒 <strong class="text-emerald-300">Bảo vệ chống Discord phát hiện:</strong> Không tua giây video (mốc gửi luôn ≤ thời gian thực), gửi nhịp Desktop Electron (`PLAY_ON_DESKTOP`) kèm trạng thái Gateway thật &amp; độ trễ giãn nhịp ngẫu nhiên.
@@ -1636,41 +1636,79 @@
             </label>
           </div>
 
+          <!-- Vietnam Region Filter Bar -->
+          <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 bg-[#242629] px-3.5 py-2.5 rounded-xl border border-[#3f4147]">
+            <div class="flex flex-wrap items-center gap-2.5">
+              <label for="questRegionModeSelect" class="text-[11px] font-bold text-[#dbdee1]">🌏 Khu vực nhiệm vụ:</label>
+              <select id="questRegionModeSelect" class="bg-[#1e1f22] border border-[#3f4147] rounded-lg px-3 py-1.5 text-xs text-white font-semibold focus:outline-none focus:border-[#5865f2]">
+                <option value="vn_only" selected>🇻🇳 Chỉ Khu Vực Việt Nam (Khuyên dùng)</option>
+                <option value="all">🌍 Tất Cả Khu Vực (Bao gồm US từ Server Render)</option>
+              </select>
+              <span id="questRegionStatusBadge" class="text-[11px] font-mono text-indigo-300 bg-indigo-500/10 border border-indigo-500/30 px-2.5 py-1 rounded-lg">
+                Đang kiểm tra bộ lọc vùng VN...
+              </span>
+            </div>
+            <button type="button" id="btnResetVnRegion" class="hidden text-[11px] bg-[#1e1f22] hover:bg-rose-500/20 text-[#949ba4] hover:text-rose-300 border border-[#3f4147] px-2.5 py-1 rounded-lg font-semibold transition-all cursor-pointer self-start lg:self-auto">
+              🔄 Đặt lại bộ lọc vùng VN
+            </button>
+          </div>
+
           <div id="questMultiAccountActivity" class="hidden flex flex-wrap items-center gap-2 text-[11px]">
             <!-- Active runners across other accounts rendered here -->
           </div>
 
-          <!-- Cloud-IP Sync Helper (for Vietnam residential Video/Orbs quests filtered on Cloud datacenter IP) -->
+          <!-- One-Time VN Snapshot Setup Prompt (Visible automatically in vn_only mode until synced) -->
+          <div id="questVnSetupNotice" class="hidden bg-indigo-500/10 border border-indigo-500/40 rounded-xl p-3.5 space-y-2.5 text-xs">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div class="font-bold text-indigo-200">
+                🇻🇳 Khóa 100% đúng danh sách Nhiệm Vụ ở Việt Nam (Làm 1 lần — Tự lưu cho mọi tài khoản)
+              </div>
+              <button type="button" id="btnQuickCopyVnSnippet" class="bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer self-start sm:self-auto">
+                📋 1. Copy Lệnh Quét Quest VN
+              </button>
+            </div>
+            <p class="text-[11px] text-[#b5bac1] leading-relaxed">
+              Vì máy chủ Render đặt tại Mỹ nên Discord trả về thêm một số quảng cáo chỉ chạy ở Mỹ (như <em>Domino's x Minecraft</em>, <em>The Mosquito Bowl</em>...). Để ẩn sạch các nhiệm vụ ngoài Việt Nam cho tất cả tài khoản: mở <code class="text-indigo-300">https://discord.com/quest-home</code> trên trình duyệt máy bạn → nhấn <code class="text-amber-300">F12 → Console</code> → dán lệnh vừa copy (gõ <code class="text-white">allow pasting</code> nếu trình duyệt hỏi) → dán kết quả vào ô bên dưới → bấm <strong class="text-white">Khóa Chỉ Hiện Việt Nam</strong>. <em>(Hoặc bấm nút <strong>🚫 Ngoài VN</strong> trên từng thẻ muốn ẩn.)</em>
+            </p>
+            <div class="flex flex-col sm:flex-row gap-2">
+              <input type="text" id="questVnQuickInput" placeholder="Dán kết quả từ Console (hoặc link https://discord.com/quests/...) vào đây..." class="flex-1 bg-[#1e1f22] border border-[#3f4147] rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-[#5865f2]">
+              <button type="button" id="btnQuickApplyVnLock" class="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-xl text-xs font-bold shadow transition-all cursor-pointer flex-shrink-0">
+                🇻🇳 2. Khóa Chỉ Hiện Việt Nam
+              </button>
+            </div>
+          </div>
+
+          <!-- Cloud-IP Sync Helper (Update / Re-sync VN Quest list anytime) -->
           <details id="questCloudSyncDetails" class="bg-[#242629] rounded-xl border border-[#3f4147] overflow-hidden">
             <summary class="px-3.5 py-2.5 text-xs font-bold text-indigo-200 hover:text-white cursor-pointer flex flex-wrap items-center justify-between gap-2 select-none">
               <span class="flex items-center space-x-2">
                 <span>🛰️</span>
-                <span>Thiếu nhiệm vụ Video / Orbs so với app Discord máy tính? (Đồng bộ vượt lọc IP Cloud Render cho tài khoản đang chọn)</span>
+                <span>Cập nhật lại danh sách Quest Việt Nam / Thêm Link nhiệm vụ thủ công</span>
               </span>
               <span id="questSyncedBadge" class="hidden bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] px-2 py-0.5 rounded-full font-mono">0 đã đồng bộ</span>
             </summary>
             <div class="p-3.5 pt-2 border-t border-[#383a40] space-y-2.5 text-[11px] text-[#b5bac1]">
               <p>
-                Server Render đặt tại Cloud (Mỹ) nên một số quảng cáo Video / Orbs giới hạn theo IP nhà dân Việt Nam bị Discord ẩn khi quét từ xa. Bạn có thể nạp ngay cho tài khoản đang chọn bằng 1 trong 2 cách (không chạm tới Token):
+                Cập nhật lại danh sách nhiệm vụ từ IP Việt Nam bất cứ khi nào Discord ra sự kiện mới (hoàn toàn không chạm tới Token):
               </p>
               <div class="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px]">
                 <div class="bg-[#1e1f22] p-2.5 rounded-lg border border-[#383a40]">
-                  <strong class="text-white">Cách 1 (Không cần F12):</strong> Trên app Discord bấm dấu <code class="text-indigo-300">...</code> ở góc thẻ nhiệm vụ → <strong class="text-white">Sao chép liên kết</strong> (<code class="text-indigo-300">https://discord.com/quests/...</code>), dán 1 hoặc nhiều link vào ô dưới.
+                  <strong class="text-white">Cách 1 (Thêm 1 vài nhiệm vụ):</strong> Trên app Discord bấm dấu <code class="text-indigo-300">...</code> ở góc thẻ → <strong class="text-white">Sao chép liên kết</strong> (<code class="text-indigo-300">https://discord.com/quests/...</code>), dán link vào ô dưới.
                 </div>
                 <div class="bg-[#1e1f22] p-2.5 rounded-lg border border-[#383a40]">
-                  <strong class="text-white">Cách 2 (Lấy trọn bộ trong 5s):</strong> Mở <code class="text-indigo-300">https://discord.com/quest-home</code> trên trình duyệt (hoặc app Discord), nhấn <code class="text-amber-300">F12 → Console</code>, bấm nút <strong class="text-white">Copy Lệnh Lấy Full Quest</strong> để chạy rồi dán kết quả vào ô dưới.
+                  <strong class="text-white">Cách 2 (Khóa trọn bộ VN trong 5s):</strong> Mở <code class="text-indigo-300">https://discord.com/quest-home</code> trên trình duyệt → <code class="text-amber-300">F12 → Console</code> → chạy lệnh từ nút <strong class="text-white">Copy Lệnh Quét Quest VN</strong> rồi dán kết quả vào ô dưới.
                 </div>
               </div>
-              <textarea id="questSyncInput" rows="3" placeholder="Dán 1 hoặc nhiều Link nhiệm vụ (https://discord.com/quests/...) hoặc kết quả JSON từ lệnh Console tại đây..." class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-[#5865f2]"></textarea>
+              <textarea id="questSyncInput" rows="3" placeholder="Dán kết quả JSON từ lệnh Console hoặc Link https://discord.com/quests/... tại đây..." class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-[#5865f2]"></textarea>
               <div class="flex flex-wrap items-center gap-2">
                 <button type="button" id="btnCopyQuestSyncScript" class="bg-[#313338] hover:bg-[#383a40] text-amber-300 border border-amber-500/30 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer">
-                  📋 Copy Lệnh Lấy Full Quest
+                  📋 Copy Lệnh Quét Quest VN
                 </button>
                 <button type="button" id="btnSubmitQuestSync" class="bg-[#5865f2] hover:bg-[#4752c4] text-white px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all shadow cursor-pointer">
-                  ⚡ Đồng Bộ Vào Tài Khoản Này
+                  🇻🇳 Đồng Bộ &amp; Chỉ Hiện Việt Nam
                 </button>
                 <button type="button" id="btnClearQuestSync" class="hidden bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer">
-                  🗑️ Xóa đồng bộ
+                  🗑️ Xóa cache đồng bộ nick này
                 </button>
               </div>
             </div>
@@ -1891,7 +1929,7 @@
 
       <!-- Terminal Output Box -->
       <div id="terminalOutput" class="terminal-window p-4 h-56 overflow-y-auto space-y-1 divide-y divide-white/[0.03]">
-        <div class="text-[#949ba4] text-xs font-mono py-1">[HỆ THỐNG] Discord Mission Control Suite v4.2.3 Pro (Multi-User, Quest Safe Pacing &amp; WebRTC Stream) sẵn sàng.</div>
+        <div class="text-[#949ba4] text-xs font-mono py-1">[HỆ THỐNG] Discord Mission Control Suite v4.2.4 Pro (Multi-User, Quest VN Region &amp; Safe Pacing) sẵn sàng.</div>
       </div>
     </div>
       </section>
@@ -1961,6 +1999,6 @@
   </div>
 
   <!-- Custom Scripts -->
-  <script src="/js/app.js?v=4.2.3"></script>
+  <script src="/js/app.js?v=4.2.4"></script>
 </body>
 </html>

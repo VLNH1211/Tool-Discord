@@ -36,8 +36,10 @@ class UserContext {
     });
     this.questService = new QuestService({
       webUserId: userRecord.id,
+      storage,
       accountVault: this.accountVault,
       streamService: this.streamService,
+      initialQuestPrefs: userRecord.runtimePrefs?.questPrefs || {},
       onStatusChange: (payload) => this.taskManager.broadcastEvent('quest_update', payload),
       onLog: (msg, level = 'INFO') => this.taskManager.addLog(msg, level)
     });

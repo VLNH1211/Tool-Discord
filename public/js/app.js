@@ -1,4 +1,4 @@
-// Discord Mission Control Suite v4.2.3 Pro - Multi-User Frontend Application Logic
+// Discord Mission Control Suite v4.2.4 Pro - Multi-User Frontend Application Logic
 
 class App {
   constructor() {
@@ -2898,6 +2898,11 @@ class App {
   }
 
   _buildQuestActionBtnHtml(q) {
+    const isVnMode = (this.questRegionConfig?.regionMode || 'vn_only') === 'vn_only';
+    const vnExcludeBtn = isVnMode && q.statusCategory === 'uncompleted'
+      ? `<button type="button" class="btn-exclude-quest-vn px-2.5 py-2 rounded-xl text-[11px] font-semibold bg-[#1e1f22] hover:bg-rose-500/20 text-[#949ba4] hover:text-rose-300 border border-[#3f4147] transition-all cursor-pointer flex-shrink-0" title="Ẩn nhiệm vụ không có ở Việt Nam khỏi mọi tài khoản" data-id="${this.escapeHtml(q.id)}">🚫 Ngoài VN</button>`
+      : '';
+
     if (q.statusCategory === 'claimed') {
       return `<button disabled class="w-full bg-[#1e1f22] text-[#949ba4] py-2 rounded-xl text-xs font-semibold border border-[#3f4147] cursor-not-allowed">✅ Đã nhận ${this.escapeHtml(q.rewardName)}</button>`;
     }
@@ -2908,7 +2913,8 @@ class App {
       return `<button disabled class="w-full bg-[#1e1f22] text-stone-500 py-2 rounded-xl text-xs font-semibold border border-[#3f4147] cursor-not-allowed">⏳ Chiến dịch đã kết thúc</button>`;
     }
     if (!q.supported) {
-      return `<button disabled class="w-full bg-[#1e1f22] text-stone-400 py-2 rounded-xl text-xs font-semibold border border-[#3f4147] cursor-not-allowed">🔒 ${this.escapeHtml(q.unsupportedReason || 'Chưa hỗ trợ')}</button>`;
+      const lockedBtn = `<button disabled class="flex-1 w-full bg-[#1e1f22] text-stone-400 py-2 rounded-xl text-xs font-semibold border border-[#3f4147] cursor-not-allowed truncate px-2">🔒 ${this.escapeHtml(q.unsupportedReason || 'Chưa hỗ trợ')}</button>`;
+      return vnExcludeBtn ? `<div class="flex items-center gap-2">${lockedBtn}${vnExcludeBtn}</div>` : lockedBtn;
     }
     if (q.jobStatus === 'running' || q.jobStatus === 'enrolling' || q.jobStatus === 'queued') {
       return `<button type="button" class="btn-stop-single-quest w-full bg-rose-600/80 hover:bg-rose-500 text-white py-2 rounded-xl text-xs font-bold transition-all shadow-md cursor-pointer" data-id="${this.escapeHtml(q.id)}">⏹ Dừng nhiệm vụ này</button>`;
@@ -2916,7 +2922,8 @@ class App {
     const label = q.isVideo
       ? `▶️ Cày Video (${this.formatQuestSeconds(q.targetSeconds - q.currentSeconds)})`
       : `▶️ Cày Game (${Math.max(1, Math.ceil((q.targetSeconds - q.currentSeconds) / 60))} phút)`;
-    return `<button type="button" class="btn-farm-single-quest w-full bg-[#5865f2] hover:bg-[#4752c4] text-white py-2 rounded-xl text-xs font-bold transition-all shadow-md cursor-pointer" data-id="${this.escapeHtml(q.id)}">${label}</button>`;
+    const mainBtn = `<button type="button" class="btn-farm-single-quest flex-1 w-full bg-[#5865f2] hover:bg-[#4752c4] text-white py-2 rounded-xl text-xs font-bold transition-all shadow-md cursor-pointer" data-id="${this.escapeHtml(q.id)}">${label}</button>`;
+    return vnExcludeBtn ? `<div class="flex items-center gap-2">${mainBtn}${vnExcludeBtn}</div>` : mainBtn;
   }
 
   _bindSingleCardButtons(scopeEl) {
@@ -2933,6 +2940,11 @@ class App {
     scopeEl.querySelectorAll('.btn-claim-quest').forEach(btn => {
       btn.addEventListener('click', () => {
         this.claimQuestReward(btn.dataset.id);
+      });
+    });
+    scopeEl.querySelectorAll('.btn-exclude-quest-vn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.excludeQuestFromVn(btn.dataset.id);
       });
     });
   }
@@ -3228,6 +3240,43 @@ class App {
       clearBtn.classList.toggle('hidden', syncedCount === 0);
     }
 
+    if (data.regionConfig) {
+      this.questRegionConfig = data.regionConfig;
+    }
+    const rc = this.questRegionConfig || { regionMode: 'vn_only', hasVnAllowlist: false, vnAllowedCount: 0, vnBlockedCount: 0 };
+    const regionSel = document.getElementById('questRegionModeSelect');
+    if (regionSel && document.activeElement !== regionSel) {
+      regionSel.value = rc.regionMode || 'vn_only';
+    }
+
+    const hiddenUncompleted = Number(data.hiddenOutOfRegionUncompleted || 0);
+    const regionStatusEl = document.getElementById('questRegionStatusBadge');
+    if (regionStatusEl) {
+      if (rc.regionMode === 'all') {
+        regionStatusEl.className = 'text-[11px] font-mono text-amber-300 bg-amber-500/10 border border-amber-500/30 px-2.5 py-1 rounded-lg';
+        regionStatusEl.textContent = '🌍 Đang hiện tất cả khu vực (gồm cả US từ server Render)';
+      } else if (rc.hasVnAllowlist) {
+        regionStatusEl.className = 'text-[11px] font-mono text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1 rounded-lg';
+        regionStatusEl.textContent = `🇻🇳 Đã khóa chỉ VN (${rc.vnAllowedCount} nguồn VN • đã ẩn ${hiddenUncompleted} quest ngoài VN)`;
+      } else if (rc.vnBlockedCount > 0) {
+        regionStatusEl.className = 'text-[11px] font-mono text-indigo-300 bg-indigo-500/10 border border-indigo-500/30 px-2.5 py-1 rounded-lg';
+        regionStatusEl.textContent = `🇻🇳 Đã ẩn thủ công ${hiddenUncompleted || rc.vnBlockedCount} quest ngoài VN • Có thể đồng bộ trọn bộ VN bên dưới`;
+      } else {
+        regionStatusEl.className = 'text-[11px] font-mono text-amber-200 bg-amber-500/10 border border-amber-500/30 px-2.5 py-1 rounded-lg';
+        regionStatusEl.textContent = '⚠️ Chế độ Chỉ VN bật — Cần quét 1 lần từ Discord VN để ẩn sạch quảng cáo Mỹ';
+      }
+    }
+
+    const resetBtn = document.getElementById('btnResetVnRegion');
+    if (resetBtn) {
+      resetBtn.classList.toggle('hidden', !rc.hasVnAllowlist && !rc.vnBlockedCount);
+    }
+
+    const vnNotice = document.getElementById('questVnSetupNotice');
+    if (vnNotice) {
+      vnNotice.classList.toggle('hidden', rc.regionMode !== 'vn_only' || Boolean(rc.hasVnAllowlist));
+    }
+
     this.renderQuestRestrictionBanner(data);
   }
 
@@ -3257,24 +3306,111 @@ class App {
     alertEl.textContent = '';
   }
 
-  async copyQuestExtractorSnippet() {
-    const snippet = `(() => { let wp; window.webpackChunkdiscord_app.push([[Symbol()], {}, r => wp = r]); window.webpackChunkdiscord_app.pop(); const s = Object.values(wp.c).map(m => m?.exports?.A || m?.exports?.Z || m?.exports?.default).find(x => x?.quests instanceof Map && typeof x.getQuest === 'function'); if (!s) return console.error('Hãy mở tab Nhiệm Vụ (discord.com/quest-home) trước!'); const json = JSON.stringify([...s.quests.values()]); if (typeof copy === 'function') copy(json); else navigator.clipboard.writeText(json); console.log('✅ Đã copy ' + s.quests.size + ' nhiệm vụ! Hãy quay lại Web dán vào ô Đồng Bộ.'); })();`;
+  async setQuestRegionMode(regionMode) {
+    const accountId = this.getSelectedQuestAccountId();
+    try {
+      const res = await fetch('/api/quests/region', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountId, regionMode })
+      });
+      const data = await res.json();
+      if (data.success) {
+        if (Array.isArray(data.quests)) {
+          this.cachedQuests = data.quests;
+          this.questCounts = data.counts || this.questCounts;
+          this.selectedQuestIds.clear();
+          this.updateQuestMetadataBadges(data);
+          this.renderQuestsSummaryAndGrid();
+          this.updateQuestRunnerUI();
+        } else {
+          this.updateQuestMetadataBadges(data);
+          await this.loadQuests();
+        }
+        this.showToast(
+          regionMode === 'vn_only'
+            ? '🇻🇳 Đã chuyển sang chế độ Chỉ Khu Vực Việt Nam.'
+            : '🌍 Đã chuyển sang chế độ Tất Cả Khu Vực.',
+          'info'
+        );
+      }
+    } catch (e) {
+      this.showToast(`Lỗi đổi khu vực: ${e.message}`, 'error');
+    }
+  }
+
+  async excludeQuestFromVn(questId) {
+    const accountId = this.getSelectedQuestAccountId();
+    if (!questId) return;
+    try {
+      const res = await fetch('/api/quests/region/exclude', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountId, questId, exclude: true })
+      });
+      const data = await res.json();
+      if (data.success) {
+        this.selectedQuestIds.delete(questId);
+        if (Array.isArray(data.quests)) {
+          this.cachedQuests = data.quests;
+          this.questCounts = data.counts || this.questCounts;
+          this.updateQuestMetadataBadges(data);
+          this.renderQuestsSummaryAndGrid();
+          this.updateQuestRunnerUI();
+        } else {
+          await this.loadQuests();
+        }
+        this.showToast('🚫 Đã ẩn nhiệm vụ này khỏi khu vực Việt Nam trên mọi tài khoản.', 'info');
+      }
+    } catch (e) {
+      this.showToast(`Lỗi ẩn nhiệm vụ: ${e.message}`, 'error');
+    }
+  }
+
+  async resetQuestVnFilter() {
+    const accountId = this.getSelectedQuestAccountId();
+    try {
+      const res = await fetch('/api/quests/region', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountId, clearAllowlist: true })
+      });
+      const data = await res.json();
+      if (data.success) {
+        if (Array.isArray(data.quests)) {
+          this.cachedQuests = data.quests;
+          this.questCounts = data.counts || this.questCounts;
+          this.updateQuestMetadataBadges(data);
+          this.renderQuestsSummaryAndGrid();
+          this.updateQuestRunnerUI();
+        } else {
+          await this.loadQuests();
+        }
+        this.showToast('🧹 Đã đặt lại bộ lọc danh sách nhiệm vụ Việt Nam.', 'info');
+      }
+    } catch (e) {
+      this.showToast(`Lỗi đặt lại bộ lọc: ${e.message}`, 'error');
+    }
+  }
+
+  async copyQuestExtractorSnippet(fallbackInputId = 'questSyncInput') {
+    const snippet = `(() => { let wp; window.webpackChunkdiscord_app.push([[Symbol()], {}, r => wp = r]); window.webpackChunkdiscord_app.pop(); const s = Object.values(wp.c).map(m => m?.exports?.A || m?.exports?.Z || m?.exports?.default).find(x => x?.quests instanceof Map && typeof x.getQuest === 'function'); if (!s) return console.error('Hãy mở tab Nhiệm Vụ (discord.com/quest-home) trước!'); const now = Date.now(); const payload = { vnSnapshot: true, vnQuestIds: [...s.quests.keys()], quests: [...s.quests.values()].filter(q => !q?.config?.expiresAt || new Date(q.config.expiresAt).getTime() > now) }; const json = JSON.stringify(payload); if (typeof copy === 'function') copy(json); else navigator.clipboard.writeText(json); console.log('✅ Đã copy ' + payload.vnQuestIds.length + ' Quest ID vùng Việt Nam! Quay lại Web Tool dán để khóa.'); })();`;
     try {
       await navigator.clipboard.writeText(snippet);
-      this.showToast('📋 Đã copy lệnh! Mở Discord Desktop/Web → F12 → Console → Dán Enter, rồi copy kết quả dán vào đây.', 'success');
+      this.showToast('📋 Đã copy lệnh quét Quest VN! Mở discord.com/quest-home → F12 → Console → Dán Enter, rồi copy kết quả dán vào ô bên dưới.', 'success');
     } catch {
-      const inputEl = document.getElementById('questSyncInput');
+      const inputEl = document.getElementById(fallbackInputId) || document.getElementById('questSyncInput');
       if (inputEl) {
         inputEl.value = snippet;
         inputEl.select();
       }
-      this.showToast('⚠️ Trình duyệt chặn Copy tự động. Đã đặt sẵn lệnh vào ô bên trên để bạn bấm Ctrl+C.', 'warn');
+      this.showToast('⚠️ Trình duyệt chặn Copy tự động. Đã đặt sẵn lệnh vào ô nhập để bạn bấm Ctrl+C.', 'warn');
     }
   }
 
-  async submitQuestSync() {
+  async submitQuestSync(inputId = 'questSyncInput', btnId = 'btnSubmitQuestSync', mode = 'vn_lock') {
     const accountId = this.getSelectedQuestAccountId();
-    const inputEl = document.getElementById('questSyncInput');
+    const inputEl = document.getElementById(inputId);
     const rawInput = inputEl ? inputEl.value.trim() : '';
 
     if (!accountId) {
@@ -3282,12 +3418,13 @@ class App {
       return;
     }
     if (!rawInput) {
-      this.showToast('Vui lòng dán ít nhất 1 Link nhiệm vụ hoặc dữ liệu JSON từ Discord Console.', 'warn');
+      this.showToast('Vui lòng dán kết quả từ Discord Console hoặc Link nhiệm vụ trước.', 'warn');
       inputEl?.focus();
       return;
     }
 
-    const btn = document.getElementById('btnSubmitQuestSync');
+    const btn = document.getElementById(btnId);
+    const origBtnText = btn ? btn.textContent : '';
     if (btn) {
       btn.disabled = true;
       btn.textContent = '↻ Đang đồng bộ...';
@@ -3297,7 +3434,7 @@ class App {
       const res = await fetch('/api/quests/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accountId, rawInput })
+        body: JSON.stringify({ accountId, rawInput, mode })
       });
       const data = await res.json();
       if (!data.success) {
@@ -3308,16 +3445,20 @@ class App {
       if (inputEl) inputEl.value = '';
       this.cachedQuests = Array.isArray(data.quests) ? data.quests : [];
       this.questCounts = data.counts || this.questCounts;
+      this.selectedQuestIds.clear();
       this.updateQuestMetadataBadges(data);
       this.renderQuestsSummaryAndGrid();
       this.updateQuestRunnerUI();
-      this.showToast(`🛰️ Đã đồng bộ thêm ${data.importedCount || 0} nhiệm vụ cho tài khoản đang chọn!`, 'success');
+      this.showToast(
+        `🇻🇳 Đã đồng bộ & khóa vùng Việt Nam (${data.counts?.uncompleted ?? 0} nhiệm vụ chưa xong • đã ẩn ${data.hiddenOutOfRegionUncompleted || 0} quest nước ngoài)!`,
+        'success'
+      );
     } catch (e) {
       this.showToast(`Lỗi đồng bộ Quests: ${e.message}`, 'error');
     } finally {
       if (btn) {
         btn.disabled = false;
-        btn.textContent = '⚡ Đồng Bộ Vào Tài Khoản Này';
+        btn.textContent = origBtnText || '🇻🇳 Đồng Bộ & Chỉ Hiện Việt Nam';
       }
     }
   }
@@ -3598,8 +3739,12 @@ class App {
     document.getElementById('btnStartSelectedQuests')?.addEventListener('click', () => this.startSelectedQuests());
     document.getElementById('btnAutoFarmAllQuests')?.addEventListener('click', () => this.startAutoFarmAllQuests());
     document.getElementById('btnStopQuestFarm')?.addEventListener('click', () => this.stopQuestFarm(null));
-    document.getElementById('btnCopyQuestSyncScript')?.addEventListener('click', () => this.copyQuestExtractorSnippet());
-    document.getElementById('btnSubmitQuestSync')?.addEventListener('click', () => this.submitQuestSync());
+    document.getElementById('btnCopyQuestSyncScript')?.addEventListener('click', () => this.copyQuestExtractorSnippet('questSyncInput'));
+    document.getElementById('btnSubmitQuestSync')?.addEventListener('click', () => this.submitQuestSync('questSyncInput', 'btnSubmitQuestSync', 'vn_lock'));
+    document.getElementById('btnQuickCopyVnSnippet')?.addEventListener('click', () => this.copyQuestExtractorSnippet('questVnQuickInput'));
+    document.getElementById('btnQuickApplyVnLock')?.addEventListener('click', () => this.submitQuestSync('questVnQuickInput', 'btnQuickApplyVnLock', 'vn_lock'));
+    document.getElementById('questRegionModeSelect')?.addEventListener('change', (e) => this.setQuestRegionMode(e.target.value));
+    document.getElementById('btnResetVnRegion')?.addEventListener('click', () => this.resetQuestVnFilter());
     document.getElementById('btnClearQuestSync')?.addEventListener('click', () => this.clearQuestSync());
     document.querySelectorAll('.quest-filter-btn').forEach(btn => {
       btn.addEventListener('click', () => {

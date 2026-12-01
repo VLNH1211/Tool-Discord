@@ -158,8 +158,9 @@ function sanitizeQuestText(rawText) {
 }
 
 class QuestService {
-  constructor({ webUserId, accountVault, streamService = null, onStatusChange = null, onLog = null, apiBase = null, httpClient = null, createGateway = null } = {}) {
+  constructor({ webUserId, storage = null, accountVault, streamService = null, initialQuestPrefs = {}, onStatusChange = null, onLog = null, apiBase = null, httpClient = null, createGateway = null } = {}) {
     this.webUserId = webUserId || 'default';
+    this.storage = storage || null;
     this.accountVault = accountVault;
     this.streamService = streamService;
     this.onStatusChange = onStatusChange;
@@ -173,6 +174,18 @@ class QuestService {
     this._lastBuildCheckAt = 0;
     this._buildCheckPromise = null;
 
+    // Persistent per-WebUser region filter configuration (VN vs All regions)
+    this.regionPrefs = {
+      regionMode: initialQuestPrefs?.regionMode === 'all' ? 'all' : 'vn_only',
+      vnAllowedIds: new Set(
+        Array.isArray(initialQuestPrefs?.vnAllowedIds) ? initialQuestPrefs.vnAllowedIds.map(String) : []
+      ),
+      vnBlockedIds: new Set(
+        Array.isArray(initialQuestPrefs?.vnBlockedIds) ? initialQuestPrefs.vnBlockedIds.map(String) : []
+      ),
+      vnSyncedAt: initialQuestPrefs?.vnSyncedAt || null,
+    };
+
     // Vault accountId -> persistent session telemetry UUIDs for realistic client headers
     this.accountClientIds = new Map();
     // Vault accountId -> Map<questId, rawQuestObject> imported from user client or quest share links
@@ -184,6 +197,127 @@ class QuestService {
     // Vault accountId -> Last normalized quest catalog cache
     this.questCatalogCache = new Map();
     this._destroyed = false;
+  }
+
+  getRegionConfig() {
+    return {
+      regionMode: this.regionPrefs.regionMode,
+      vnAllowedIds: Array.from(this.regionPrefs.vnAllowedIds),
+      vnBlockedIds: Array.from(this.regionPrefs.vnBlockedIds),
+      vnAllowedCount: this.regionPrefs.vnAllowedIds.size,
+      vnBlockedCount: this.regionPrefs.vnBlockedIds.size,
+      vnSyncedAt: this.regionPrefs.vnSyncedAt,
+      hasVnAllowlist: this.regionPrefs.vnAllowedIds.size > 0,
+    };
+  }
+
+  async _persistRegionPrefs() {
+    if (!this.storage || !this.webUserId) return;
+    try {
+      const user = await this.storage.getUserById(this.webUserId);
+      if (!user) return;
+      await this.storage.updateUser(this.webUserId, {
+        runtimePrefs: {
+          ...(user.runtimePrefs || {}),
+          questPrefs: {
+            regionMode: this.regionPrefs.regionMode,
+            vnAllowedIds: Array.from(this.regionPrefs.vnAllowedIds),
+            vnBlockedIds: Array.from(this.regionPrefs.vnBlockedIds),
+            vnSyncedAt: this.regionPrefs.vnSyncedAt,
+          },
+        },
+      });
+    } catch (err) {
+      this.log(`⚠️ Không thể lưu cấu hình vùng VN vào DB: ${err.message}`, 'WARN');
+    }
+  }
+
+  async setRegionMode(regionMode = 'vn_only') {
+    this.regionPrefs.regionMode = regionMode === 'all' ? 'all' : 'vn_only';
+    await this._persistRegionPrefs();
+    this.log(
+      this.regionPrefs.regionMode === 'vn_only'
+        ? '🇻🇳 Đã bật chế độ lọc: Chỉ hiển thị nhiệm vụ Khu Vực Việt Nam.'
+        : '🌍 Đã chuyển chế độ hiển thị: Tất cả khu vực (bao gồm US từ server Render).',
+      'INFO'
+    );
+    return { success: true, regionConfig: this.getRegionConfig() };
+  }
+
+  async toggleExcludeQuestRegion(questId, exclude = true) {
+    const qid = String(questId || '').trim();
+    if (!qid) throw new Error('Thiếu Quest ID.');
+    if (exclude) {
+      this.regionPrefs.vnBlockedIds.add(qid);
+      this.regionPrefs.vnAllowedIds.delete(qid);
+      this.regionPrefs.regionMode = 'vn_only';
+      this.log(`🚫 Đã ẩn nhiệm vụ ${qid} khỏi danh sách khu vực Việt Nam.`, 'INFO');
+    } else {
+      this.regionPrefs.vnBlockedIds.delete(qid);
+    }
+    await this._persistRegionPrefs();
+    return { success: true, regionConfig: this.getRegionConfig() };
+  }
+
+  async clearVnRegionFilter() {
+    this.regionPrefs.vnAllowedIds.clear();
+    this.regionPrefs.vnBlockedIds.clear();
+    this.regionPrefs.vnSyncedAt = null;
+    await this._persistRegionPrefs();
+    this.log('🧹 Đã đặt lại bộ lọc danh sách nhiệm vụ Việt Nam.', 'INFO');
+    return { success: true, regionConfig: this.getRegionConfig() };
+  }
+
+  _applyRegionFilter(normalizedQuests, runner = null) {
+    if (this.regionPrefs.regionMode !== 'vn_only') {
+      return {
+        visibleQuests: normalizedQuests,
+        hiddenOutOfRegionTotal: 0,
+        hiddenOutOfRegionUncompleted: 0,
+      };
+    }
+
+    const hasAllowlist = this.regionPrefs.vnAllowedIds.size > 0;
+    const hasBlocked = this.regionPrefs.vnBlockedIds.size > 0;
+    if (!hasAllowlist && !hasBlocked) {
+      return {
+        visibleQuests: normalizedQuests,
+        hiddenOutOfRegionTotal: 0,
+        hiddenOutOfRegionUncompleted: 0,
+      };
+    }
+
+    const visibleQuests = [];
+    let hiddenOutOfRegionTotal = 0;
+    let hiddenOutOfRegionUncompleted = 0;
+
+    for (const q of normalizedQuests) {
+      const liveJob = runner ? runner.jobs.get(q.id) : null;
+      const isRunningNow =
+        liveJob && (liveJob.status === 'running' || liveJob.status === 'enrolling' || liveJob.status === 'queued');
+
+      let allowed = true;
+      if (hasBlocked && this.regionPrefs.vnBlockedIds.has(q.id)) {
+        allowed = false;
+      } else if (hasAllowlist && !this.regionPrefs.vnAllowedIds.has(q.id)) {
+        allowed = false;
+      }
+
+      if (allowed || isRunningNow) {
+        visibleQuests.push(q);
+      } else {
+        hiddenOutOfRegionTotal++;
+        if (q.statusCategory === 'uncompleted') {
+          hiddenOutOfRegionUncompleted++;
+        }
+      }
+    }
+
+    return {
+      visibleQuests,
+      hiddenOutOfRegionTotal,
+      hiddenOutOfRegionUncompleted,
+    };
   }
 
   log(message, level = 'INFO') {
@@ -670,10 +804,10 @@ class QuestService {
   }
 
   /**
-   * Import hidden/cloud-filtered quests (from Discord Share Links or QuestsStore JSON)
-   * strictly for a chosen Vault account without reading or storing any user tokens.
+   * Import quests (or lock strictly to Vietnam-region active Quest IDs) from Discord Share Links or QuestsStore JSON
+   * without touching any user tokens.
    */
-  async syncQuestsForAccount(accountId = null, { rawInput = '' } = {}) {
+  async syncQuestsForAccount(accountId = null, { rawInput = '', mode = 'merge' } = {}) {
     const account = this._resolveVaultAccount(accountId);
     const trimmed = String(rawInput || '').trim();
     if (!trimmed) {
@@ -690,6 +824,8 @@ class QuestService {
 
     let importedCount = 0;
     let firstFetchError = null;
+    let isVnLockSnapshot = mode === 'vn_lock';
+    const capturedIds = new Set();
 
     if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
       let parsed;
@@ -699,14 +835,33 @@ class QuestService {
         throw new Error('Dữ liệu JSON không hợp lệ. Vui lòng copy lại nguyên vẹn kết quả từ Discord Console.');
       }
 
+      if (parsed && !Array.isArray(parsed) && parsed.vnSnapshot === true) {
+        isVnLockSnapshot = true;
+      }
+
+      if (parsed && !Array.isArray(parsed) && Array.isArray(parsed.vnQuestIds)) {
+        for (const idVal of parsed.vnQuestIds) {
+          const sId = String(idVal || '').trim();
+          if (/^\d{16,22}$/.test(sId)) {
+            capturedIds.add(sId);
+          }
+        }
+      }
+
       const items = Array.isArray(parsed)
         ? parsed
         : (Array.isArray(parsed.quests) ? parsed.quests : [parsed]);
 
       for (const item of items) {
+        if (typeof item === 'string' && /^\d{16,22}$/.test(item.trim())) {
+          capturedIds.add(item.trim());
+          importedCount++;
+          continue;
+        }
         const raw = this._coerceImportedQuestToRaw(item);
         if (raw && !raw.preview) {
           syncMap.set(raw.id, raw);
+          capturedIds.add(raw.id);
           importedCount++;
         }
       }
@@ -731,6 +886,7 @@ class QuestService {
           const raw = this._coerceImportedQuestToRaw(res.data);
           if (raw && !raw.preview) {
             syncMap.set(raw.id, raw);
+            capturedIds.add(raw.id);
             importedCount++;
           }
         } catch (err) {
@@ -746,7 +902,7 @@ class QuestService {
       }
     }
 
-    if (importedCount === 0) {
+    if (importedCount === 0 && capturedIds.size === 0) {
       throw new Error(
         firstFetchError
           ? `Không đồng bộ được nhiệm vụ nào (${firstFetchError}). Hãy thử dán JSON từ lệnh F12 trong Discord.`
@@ -754,11 +910,31 @@ class QuestService {
       );
     }
 
-    this.log(`🛰️ [@${account.username}] Đã đồng bộ thêm ${importedCount} nhiệm vụ từ máy người dùng.`, 'SUCCESS');
+    if (isVnLockSnapshot && capturedIds.size > 0) {
+      this.regionPrefs.vnAllowedIds = new Set(capturedIds);
+      for (const id of capturedIds) {
+        this.regionPrefs.vnBlockedIds.delete(id);
+      }
+      this.regionPrefs.regionMode = 'vn_only';
+      this.regionPrefs.vnSyncedAt = new Date().toISOString();
+      await this._persistRegionPrefs();
+      this.log(
+        `🇻🇳 [@${account.username}] Đã khóa danh sách khu vực Việt Nam theo ${capturedIds.size} Quest ID thực tế trên máy VN.`,
+        'SUCCESS'
+      );
+    } else if (this.regionPrefs.vnAllowedIds.size > 0 && capturedIds.size > 0) {
+      for (const id of capturedIds) {
+        this.regionPrefs.vnAllowedIds.add(id);
+        this.regionPrefs.vnBlockedIds.delete(id);
+      }
+      await this._persistRegionPrefs();
+    }
+
+    this.log(`🛰️ [@${account.username}] Đã đồng bộ ${Math.max(importedCount, capturedIds.size)} nhiệm vụ từ máy người dùng.`, 'SUCCESS');
     const refreshed = await this.fetchQuestsForAccount(account.id);
     return {
       ...refreshed,
-      importedCount,
+      importedCount: Math.max(importedCount, capturedIds.size),
     };
   }
 
@@ -827,12 +1003,18 @@ class QuestService {
         }
       }
 
-      const quests = [];
+      const allQuests = [];
       for (const rq of mergedRawMap.values()) {
         const liveJob = runner ? runner.jobs.get(String(rq.id)) : null;
         const norm = this.normalizeQuest(rq, excludedIds, liveJob);
-        if (norm) quests.push(norm);
+        if (norm) allQuests.push(norm);
       }
+
+      const {
+        visibleQuests: quests,
+        hiddenOutOfRegionTotal,
+        hiddenOutOfRegionUncompleted,
+      } = this._applyRegionFilter(allQuests, runner);
 
       // Sort: running/queued first -> category -> supported farmable tasks first -> video first
       const order = { uncompleted: 0, claimable: 1, claimed: 2, expired: 3 };
@@ -863,6 +1045,9 @@ class QuestService {
         quests,
         counts,
         syncedCount: syncMap ? syncMap.size : 0,
+        hiddenOutOfRegionTotal,
+        hiddenOutOfRegionUncompleted,
+        regionConfig: this.getRegionConfig(),
         clientBuildNumber: this.currentBuildNumber,
         questAccessSuspendedUntil: suspendedUntil,
         questEnrollmentBlockedUntil: enrollBlockedUntil,
@@ -883,6 +1068,9 @@ class QuestService {
         quests: [],
         counts: { uncompleted: 0, claimable: 0, claimed: 0, expired: 0, activeTotal: 0, total: 0 },
         syncedCount: this.syncedQuestsByAccount.get(account.id)?.size || 0,
+        hiddenOutOfRegionTotal: 0,
+        hiddenOutOfRegionUncompleted: 0,
+        regionConfig: this.getRegionConfig(),
         clientBuildNumber: this.currentBuildNumber,
         questAccessSuspendedUntil: null,
         questEnrollmentBlockedUntil: null,
