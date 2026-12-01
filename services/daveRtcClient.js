@@ -40,8 +40,15 @@ const VoiceOpcodes = {
 const RTP_OPUS_PAYLOAD_TYPE = 120;
 const RTP_H264_PAYLOAD_TYPE = 101;
 const RTP_H264_RTX_PAYLOAD_TYPE = 102;
-const RTP_VP8_PAYLOAD_TYPE = 103;
-const RTP_VP8_RTX_PAYLOAD_TYPE = 104;
+const RTP_H265_PAYLOAD_TYPE = 103;
+const RTP_H265_RTX_PAYLOAD_TYPE = 104;
+const RTP_VP8_PAYLOAD_TYPE = 105;
+const RTP_VP8_RTX_PAYLOAD_TYPE = 106;
+const RTP_VP9_PAYLOAD_TYPE = 107;
+const RTP_VP9_RTX_PAYLOAD_TYPE = 108;
+const RTP_AV1_PAYLOAD_TYPE = 109;
+const RTP_AV1_RTX_PAYLOAD_TYPE = 110;
+const NTP_EPOCH_OFFSET_SEC = 2208988800;
 const OPUS_SILENCE_FRAME = Buffer.from([0xf8, 0xff, 0xfe]);
 
 const MAX_COUNTER_32 = 0xffffffff;
@@ -144,6 +151,10 @@ function openXChaCha20Poly1305(key32, nonce24, aad, ciphertextWithTag) {
  * Individual extension elements AFTER the 4-byte preamble are encrypted.
  */
 function getUnencryptedRtpPrefixLength(packet) {
+  // RTCP packets (SR=200, RR=201, SDES=202, BYE=203, APP=204, RTPFB=205, PSFB=206) have 8-byte unencrypted header
+  if (packet.length >= 8 && packet[1] >= 200 && packet[1] <= 206) {
+    return 8;
+  }
   if (packet.length < 12) {
     throw new Error(`RTP packet too short (${packet.length} bytes)`);
   }
@@ -195,10 +206,10 @@ function sealRtpPacketRtpSize(rtpPacket, encryptionMode, secretKey, nonceCounter
  * Decrypts a *_rtpsize AEAD RTP packet (used in protocol unit tests and incoming diagnostics).
  */
 function openRtpPacketRtpSize(wirePacket, encryptionMode, secretKey) {
-  if (wirePacket.length < 12 + 16 + 4) {
-    throw new Error('Wire RTP packet too short');
-  }
   const aadLen = getUnencryptedRtpPrefixLength(wirePacket);
+  if (wirePacket.length < aadLen + 16 + 4) {
+    throw new Error('Wire RTP/RTCP packet too short');
+  }
   const aad = wirePacket.subarray(0, aadLen);
   const noncePadding = wirePacket.subarray(wirePacket.length - 4);
   const bodyWithTag = wirePacket.subarray(aadLen, wirePacket.length - 4);
@@ -486,16 +497,12 @@ class DaveSessionManager extends EventEmitter {
     this.reinit();
   }
 
-  processProposals(payload, connectedClients) {
+  processProposals(payload) {
     if (!this.session) throw new Error('DAVE session not initialized');
     const optype = payload.readUInt8(0);
-    const recognized = Array.from(new Set([...connectedClients, this.userId]));
-    let res;
-    try {
-      res = this.session.processProposals(optype, payload.subarray(1), recognized);
-    } catch {
-      res = this.session.processProposals(optype, payload.subarray(1));
-    }
+    // Do NOT pass a restrictive recognizedUserIds list here: Discord signs all Op 27 proposals
+    // with ExternalSender, and Op 27 often races ahead of Op 11 ClientsConnect when a new viewer joins!
+    const res = this.session.processProposals(optype, payload.subarray(1));
     const { commit, welcome } = res || {};
     if (!commit) return null;
     return welcome ? Buffer.concat([commit, welcome]) : commit;
@@ -655,11 +662,25 @@ class DaveVoiceConnection extends EventEmitter {
     this.speakingFlags = 0;
     this.audioFramesSent = 0;
     this.videoFramesSent = 0;
+    this.videoPacketsSent = 0;
+    this.videoBytesSent = 0;
+    this.audioBytesSent = 0;
+    this.lastVideoSrAt = 0;
+    this.lastAudioSrAt = 0;
     this.udpPacketsSent = 0;
+    this.udpPacketsReceived = 0;
+    this.videoPacketsReceived = 0;
+    this.loggedFirstRxVideo = false;
 
     this.connectStartedAt = 0;
     this.stage = 'init';
     this.trace = [];
+  }
+
+  addConnectedClients(userIds = []) {
+    for (const id of userIds) {
+      if (id) this.connectedClients.add(String(id));
+    }
   }
 
   _markStage(stage) {
@@ -684,7 +705,9 @@ class DaveVoiceConnection extends EventEmitter {
       audioSsrc: this.audioSsrc,
       videoSsrc: this.videoSsrc,
       udpPacketsSent: this.udpPacketsSent,
+      udpPacketsReceived: this.udpPacketsReceived,
       videoFramesSent: this.videoFramesSent,
+      videoPacketsReceived: this.videoPacketsReceived,
       connectedClientsCount: this.connectedClients.size,
     };
   }
@@ -954,7 +977,7 @@ class DaveVoiceConnection extends EventEmitter {
         this._markStage('ready');
 
         if (this.enableVideo && !this.isViewer) {
-          this.setVideoState(true, 1280, 720, 30, 2500000);
+          this.setVideoState(true, 640, 360, 15, 2500000);
         }
 
         this.emit('ready', this.getStatus());
@@ -990,6 +1013,13 @@ class DaveVoiceConnection extends EventEmitter {
           }
           this._sendJson(VoiceOpcodes.MediaSinkWants, wants);
           this.logger(`[${this.label}] Viewer gửi MediaSinkWants cho video SSRC=${d.video_ssrc}`);
+        }
+        break;
+      }
+      case VoiceOpcodes.MediaSinkWants: {
+        if (!this.isViewer) {
+          this.logger(`[${this.label}] Nhận MediaSinkWants từ người xem -> phát Keyframe IDR`);
+          this.emit('sinkWants', d);
         }
         break;
       }
@@ -1033,10 +1063,13 @@ class DaveVoiceConnection extends EventEmitter {
           break;
         }
         case VoiceOpcodes.DaveMlsProposals: {
-          const out = this.dave.processProposals(payload, this.connectedClients);
+          const optype = payload.length > 0 ? payload.readUInt8(0) : -1;
+          const out = this.dave.processProposals(payload);
           if (out) {
             this._sendBinary(VoiceOpcodes.DaveMlsCommitWelcome, out);
-            this.logger(`[${this.label}][DAVE] Đã xử lý Proposals -> gửi Commit/Welcome (${out.length}B)`);
+            this.logger(`[${this.label}][DAVE] Đã xử lý Proposals (op=${optype}, ${payload.length}B) -> gửi Commit/Welcome (${out.length}B)`);
+          } else {
+            this.logger(`[${this.label}][DAVE] Nhận Proposals (op=${optype}, ${payload.length}B) -> chờ thêm đề xuất`);
           }
           break;
         }
@@ -1164,16 +1197,43 @@ class DaveVoiceConnection extends EventEmitter {
               priority: 1000,
               payload_type: RTP_H264_PAYLOAD_TYPE,
               rtx_payload_type: RTP_H264_RTX_PAYLOAD_TYPE,
-              encode: !this.isViewer,
+              encode: true,
+              decode: true,
+            },
+            {
+              name: 'H265',
+              type: 'video',
+              priority: 1000,
+              payload_type: RTP_H265_PAYLOAD_TYPE,
+              rtx_payload_type: RTP_H265_RTX_PAYLOAD_TYPE,
+              encode: true,
               decode: true,
             },
             {
               name: 'VP8',
               type: 'video',
-              priority: 2000,
+              priority: 1000,
               payload_type: RTP_VP8_PAYLOAD_TYPE,
               rtx_payload_type: RTP_VP8_RTX_PAYLOAD_TYPE,
-              encode: false,
+              encode: true,
+              decode: true,
+            },
+            {
+              name: 'VP9',
+              type: 'video',
+              priority: 1000,
+              payload_type: RTP_VP9_PAYLOAD_TYPE,
+              rtx_payload_type: RTP_VP9_RTX_PAYLOAD_TYPE,
+              encode: true,
+              decode: true,
+            },
+            {
+              name: 'AV1',
+              type: 'video',
+              priority: 1000,
+              payload_type: RTP_AV1_PAYLOAD_TYPE,
+              rtx_payload_type: RTP_AV1_RTX_PAYLOAD_TYPE,
+              encode: true,
               decode: true,
             },
           ],
@@ -1186,6 +1246,8 @@ class DaveVoiceConnection extends EventEmitter {
 
         this._markStage('select_protocol_sent');
         this._sendJson(VoiceOpcodes.SelectProtocol, selectPayload);
+
+        socket.on('message', (pkt) => this._onUdpMessage(pkt));
 
         const kaBuf = Buffer.alloc(8);
         const sendKeepAlive = () => {
@@ -1257,6 +1319,65 @@ class DaveVoiceConnection extends EventEmitter {
     });
   }
 
+  _onUdpMessage(msg) {
+    if (this.destroyed || !msg || msg.length < 12) return;
+    this.udpPacketsReceived++;
+
+    // RTCP packet range (200..206)
+    if (msg[1] >= 200 && msg[1] <= 206) {
+      if (!this.isViewer && (msg[1] === 205 || msg[1] === 206)) {
+        this.emit('rtcpFeedback', msg[1]);
+      }
+      return;
+    }
+
+    const pt = msg[1] & 0x7f;
+    if (pt >= RTP_H264_PAYLOAD_TYPE && pt <= RTP_AV1_RTX_PAYLOAD_TYPE) {
+      this.videoPacketsReceived++;
+      if (!this.loggedFirstRxVideo) {
+        this.loggedFirstRxVideo = true;
+        const rxSsrc = msg.readUInt32BE(8);
+        this.logger(
+          `[${this.label}] ✅ Đã nhận gói RTP Video thực tế từ Discord SFU (PT=${pt}, SSRC=${rxSsrc}, ${msg.length}B)`
+        );
+        this.emit('firstVideoPacket', { pt, ssrc: rxSsrc, bytes: msg.length });
+      }
+    }
+  }
+
+  sendRtcpSenderReport(ssrc, rtpTimestamp, packetCount, octetCount) {
+    if (!this.ready || !this.udp || !this.secretKey || !this.encryptionMode || this.destroyed || !ssrc) {
+      return false;
+    }
+    const rtcp = Buffer.allocUnsafe(28);
+    rtcp[0] = 0x80; // v=2, p=0, rc=0
+    rtcp[1] = 0xc8; // PT=200 (Sender Report)
+    rtcp[2] = 0x00;
+    rtcp[3] = 0x06; // 6 32-bit words following = 24 bytes
+    rtcp.writeUInt32BE(ssrc >>> 0, 4);
+
+    const ntpSec = Date.now() / 1000 + NTP_EPOCH_OFFSET_SEC;
+    const ntpMsw = Math.floor(ntpSec) >>> 0;
+    const ntpLsw = Math.round((ntpSec - Math.floor(ntpSec)) * 0x100000000) >>> 0;
+    rtcp.writeUInt32BE(ntpMsw, 8);
+    rtcp.writeUInt32BE(ntpLsw, 12);
+    rtcp.writeUInt32BE(rtpTimestamp >>> 0, 16);
+    rtcp.writeUInt32BE(packetCount >>> 0, 20);
+    rtcp.writeUInt32BE(octetCount >>> 0, 24);
+
+    this.nonceCounter = (this.nonceCounter + 1) >>> 0;
+    if (this.nonceCounter > MAX_COUNTER_32) this.nonceCounter = 1;
+
+    const wire = sealRtpPacketRtpSize(rtcp, this.encryptionMode, this.secretKey, this.nonceCounter, this.nonceBuffer);
+    try {
+      this.udp.send(wire, this.remotePort, this.remoteIp);
+      this.udpPacketsSent++;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   sendMediaSinkWants(wantsObj) {
     if (!this.ready || this.destroyed) return;
     this._sendJson(VoiceOpcodes.MediaSinkWants, wantsObj);
@@ -1272,11 +1393,12 @@ class DaveVoiceConnection extends EventEmitter {
       return false;
     }
 
+    const currentTs = this.audioTimestamp >>> 0;
     const header = Buffer.alloc(12);
     header[0] = 0x80;
     header[1] = RTP_OPUS_PAYLOAD_TYPE;
     header.writeUInt16BE(this.audioSeq & 0xffff, 2);
-    header.writeUInt32BE(this.audioTimestamp >>> 0, 4);
+    header.writeUInt32BE(currentTs, 4);
     header.writeUInt32BE(this.audioSsrc >>> 0, 8);
 
     this.audioSeq = (this.audioSeq + 1) & 0xffff;
@@ -1290,7 +1412,13 @@ class DaveVoiceConnection extends EventEmitter {
     try {
       this.udp.send(wire, this.remotePort, this.remoteIp);
       this.audioFramesSent++;
+      this.audioBytesSent = (this.audioBytesSent + wire.length) >>> 0;
       this.udpPacketsSent++;
+      const now = Date.now();
+      if (now - this.lastAudioSrAt >= 1000) {
+        this.lastAudioSrAt = now;
+        this.sendRtcpSenderReport(this.audioSsrc, currentTs, this.audioFramesSent, this.audioBytesSent);
+      }
       return true;
     } catch {
       return false;
@@ -1334,11 +1462,11 @@ class DaveVoiceConnection extends EventEmitter {
         headerAndExt[13] = 0xde;
         headerAndExt[14] = 0x00;
         headerAndExt[15] = 0x01;
-        // 4-byte playout-delay extension element (ID=5, len-1=2 -> 0x52, min=0, max=0) -> ENCRYPTED with payload
+        // 4-byte playout-delay extension element (ID=5, len-1=2 -> 0x52, min=0, max=10) -> ENCRYPTED with payload
         headerAndExt[16] = 0x52;
         headerAndExt[17] = 0x00;
         headerAndExt[18] = 0x00;
-        headerAndExt[19] = 0x00;
+        headerAndExt[19] = 0x0a;
 
         this.videoSeq = (this.videoSeq + 1) & 0xffff;
         this.nonceCounter = (this.nonceCounter + 1) >>> 0;
@@ -1350,6 +1478,8 @@ class DaveVoiceConnection extends EventEmitter {
         try {
           this.udp.send(wire, this.remotePort, this.remoteIp);
           this.udpPacketsSent++;
+          this.videoPacketsSent++;
+          this.videoBytesSent = (this.videoBytesSent + wire.length) >>> 0;
           sentAny = true;
         } catch {
           return sentAny;
@@ -1359,6 +1489,11 @@ class DaveVoiceConnection extends EventEmitter {
 
     if (sentAny) {
       this.videoFramesSent++;
+      const now = Date.now();
+      if (now - this.lastVideoSrAt >= 1000) {
+        this.lastVideoSrAt = now;
+        this.sendRtcpSenderReport(this.videoSsrc, currentTimestamp, this.videoPacketsSent, this.videoBytesSent);
+      }
     }
     return sentAny;
   }

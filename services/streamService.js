@@ -20,11 +20,22 @@ function sleep(ms) {
 
 function formatDiscordRawUser(u) {
   if (!u) return null;
+  const username = u.username || `user_${String(u.id || '').slice(-4)}`;
+  const displayName = u.global_name || u.globalName || u.displayName || username;
   const tag =
     u.discriminator && u.discriminator !== '0'
-      ? `${u.username}#${u.discriminator}`
-      : u.global_name || u.globalName || u.username;
-  return { id: u.id, username: u.username, tag };
+      ? `${username}#${u.discriminator}`
+      : displayName || username;
+  let avatar = null;
+  if (typeof u.displayAvatarURL === 'function') {
+    try {
+      avatar = u.displayAvatarURL({ format: 'png', size: 64 });
+    } catch {}
+  }
+  if (!avatar && u.id && u.avatar) {
+    avatar = `https://cdn.discordapp.com/avatars/${u.id}/${u.avatar}.png?size=64`;
+  }
+  return { id: String(u.id), username, displayName, tag, avatar };
 }
 
 class StreamService {
@@ -147,16 +158,76 @@ class StreamService {
       (voiceStat?.udpPacketsSent || 0) +
       (viewerStat?.udpPacketsSent || 0);
     this.status.videoFramesSent = streamStat?.videoFramesSent || 0;
+    this.status.viewerVideoPacketsReceived = viewerStat?.videoPacketsReceived || 0;
+  }
+
+  _upsertSpectator(uid, userLike = null, overrides = {}) {
+    const cleanId = String(uid);
+    const existing = this.spectators.get(cleanId) || {};
+    const parsed = formatDiscordRawUser(userLike);
+    const fallbackShort = `user_${cleanId.slice(-4)}`;
+    const username = parsed?.username || existing.username || fallbackShort;
+    const displayName = parsed?.displayName || existing.displayName || parsed?.tag || existing.tag || username;
+    const tag = parsed?.tag || existing.tag || displayName;
+    const avatar =
+      parsed?.avatar ||
+      existing.avatar ||
+      `https://cdn.discordapp.com/embed/avatars/${Number(BigInt(cleanId) % 5n)}.png`;
+
+    const isMainStreamer =
+      overrides.isMainStreamer !== undefined
+        ? Boolean(overrides.isMainStreamer)
+        : Boolean(existing.isMainStreamer);
+    const isViewerAccount =
+      overrides.isViewerAccount !== undefined
+        ? Boolean(overrides.isViewerAccount)
+        : Boolean(existing.isViewerAccount);
+    const watching =
+      overrides.watching !== undefined ? Boolean(overrides.watching) : Boolean(existing.watching);
+
+    const entry = {
+      id: cleanId,
+      userId: cleanId,
+      username,
+      displayName,
+      tag,
+      avatar,
+      isMainStreamer,
+      isViewerAccount,
+      isViewerBot: isViewerAccount,
+      watching,
+      isWatching: watching,
+    };
+    this.spectators.set(cleanId, entry);
+    return entry;
+  }
+
+  _triggerImmediateKeyframe() {
+    this.frameCursor = 0;
+    if (this.isRunning && this.streamRtc?.ready && this.h264AccessUnits.length > 0) {
+      const targetFps = this.mode === 'aead_dave_keepalive' ? 2 : Math.max(5, Math.min(30, this.fps || 15));
+      this.streamRtc.sendH264AccessUnit(this.h264AccessUnits[0], targetFps);
+    }
   }
 
   getStatus() {
     this._syncMetricsToStatus();
-    const specList = Array.from(this.spectators.values());
-    const watchingList = specList.filter((s) => s.watching);
+    const allSpecs = Array.from(this.spectators.values());
+    const uiSpecs = allSpecs
+      .filter((s) => !s.isMainStreamer)
+      .map((s) => ({
+        ...s,
+        id: s.userId,
+        isViewerBot: Boolean(s.isViewerAccount),
+        isWatching: Boolean(s.watching || (s.isViewerAccount && this.status.viewerState === 'watching')),
+      }));
+    const watchingList = uiSpecs.filter((s) => s.isWatching);
     return {
       ...this.status,
-      spectators: specList,
-      watcherCount: specList.length,
+      spectators: uiSpecs,
+      spectatorCount: watchingList.length,
+      voiceMembersCount: uiSpecs.length,
+      watcherCount: uiSpecs.length,
       watchingCount: watchingList.length,
       elapsedSeconds: this.startTime ? Math.floor((Date.now() - this.startTime) / 1000) : 0,
     };
@@ -171,15 +242,16 @@ class StreamService {
     if (!fs.existsSync(assetDir)) fs.mkdirSync(assetDir, { recursive: true });
 
     const h264Path = path.join(assetDir, 'stream_idle_baseline.h264');
-    if (!fs.existsSync(h264Path) || fs.statSync(h264Path).size < 1024) {
+    if (!fs.existsSync(h264Path) || fs.statSync(h264Path).size < 4096) {
       if (!ffmpegPath) {
         throw new Error('Không tìm thấy ffmpeg-static để tạo frame H.264 mẫu.');
       }
-      this.log('Đang biên dịch bitstream H.264 Baseline (zero B-frame, single-slice, lặp header) lần đầu...');
+      const safeFps = Math.max(5, Math.min(30, fps));
+      this.log('Đang biên dịch bitstream H.264 Baseline (zero B-frame, single-slice, IDR mỗi 0.33s) lần đầu...');
       await execFileAsync(ffmpegPath, [
         '-y',
         '-f', 'lavfi',
-        '-i', `color=c=#11131a:s=640x360:r=${Math.max(5, Math.min(30, fps))}`,
+        '-i', `testsrc2=s=640x360:r=${safeFps}`,
         '-t', '2',
         '-c:v', 'libx264',
         '-profile:v', 'baseline',
@@ -188,11 +260,12 @@ class StreamService {
         '-slices', '1',
         '-preset', 'ultrafast',
         '-pix_fmt', 'yuv420p',
-        '-g', String(Math.max(5, Math.min(30, fps))),
-        '-x264-params', 'repeat-headers=1:aud=1:slices=1',
-        '-b:v', '120k',
-        '-maxrate', '160k',
-        '-bufsize', '160k',
+        '-g', '5',
+        '-keyint_min', '5',
+        '-x264-params', 'repeat-headers=1:aud=1:slices=1:scenecut=0',
+        '-b:v', '180k',
+        '-maxrate', '240k',
+        '-bufsize', '240k',
         '-an',
         '-f', 'h264',
         h264Path,
@@ -228,8 +301,8 @@ class StreamService {
         current = [];
         hasSlice = false;
       }
-      // Skip AUD(9) itself inside the DAVE payload or keep clean SPS/PPS/IDR/P sequence
-      if (nalType !== 9) {
+      // Strip AUD(9) and x264 text SEI(6) so keyframes are pure SPS(7)+PPS(8)+IDR(5)
+      if (nalType !== 9 && nalType !== 6) {
         current.push(nalu);
         if (isSlice) hasSlice = true;
       }
@@ -349,9 +422,7 @@ class StreamService {
         throw new Error(`Không tìm thấy Server (Guild) chứa kênh thoại ${cleanChannelId}. Hãy nhập Guild ID thủ công.`);
       }
 
-      this.spectators.set(streamerUser.id, {
-        userId: streamerUser.id,
-        tag: streamerUser.tag,
+      this._upsertSpectator(streamerUser.id, streamerUser, {
         isMainStreamer: true,
         isViewerAccount: false,
         watching: true,
@@ -469,7 +540,12 @@ class StreamService {
         enableVideo: true,
         logger: (msg) => this.log(msg),
       });
-      this.streamRtc.on('daveReady', () => this.emitStatus());
+      this.streamRtc.on('daveReady', () => {
+        this._triggerImmediateKeyframe();
+        this.emitStatus();
+      });
+      this.streamRtc.on('sinkWants', () => this._triggerImmediateKeyframe());
+      this.streamRtc.on('rtcpFeedback', () => this._triggerImmediateKeyframe());
       this.streamRtc.on('close', ({ code, reason }) => {
         this.log(`Stream Go Live RTC ngắt kết nối (code=${code} ${reason})`, 'error');
         this.status.streamerState = 'error';
@@ -479,24 +555,8 @@ class StreamService {
 
       await this.streamRtc.connect(15000);
 
-      // Parse resolution ('720p' | '1080p' | '1280x720') for video attributes notification
-      const resStr = String(this.resolution || '720p').toLowerCase();
-      let rw = 1280;
-      let rh = 720;
-      if (resStr.includes('1080')) {
-        rw = 1920;
-        rh = 1080;
-      } else if (resStr.includes('480')) {
-        rw = 854;
-        rh = 480;
-      } else if (resStr.includes('x')) {
-        const parts = resStr.split('x').map((n) => parseInt(n, 10) || 0);
-        if (parts[0] > 0 && parts[1] > 0) {
-          rw = parts[0];
-          rh = parts[1];
-        }
-      }
-      this.streamRtc.setVideoState(true, rw, rh, this.fps, 2500000);
+      // Match video attributes to the encoded 640x360 H.264 Baseline stream
+      this.streamRtc.setVideoState(true, 640, 360, this.fps, 2500000);
       this.streamRtc.setSpeaking(2); // SOUNDSHARE flag for Go Live context
       this.voiceRtc.setSpeaking(0);
 
@@ -521,7 +581,7 @@ class StreamService {
         await this.initViewer(viewerToken);
       }
 
-      return this.getStatus();
+      return { success: true, status: this.getStatus() };
     } catch (error) {
       this.log(`❌ Lỗi khởi động Stream AEAD+DAVE: ${error.message}`, 'error');
       const errMsg = error.message;
@@ -584,13 +644,12 @@ class StreamService {
           if (d.channel_id === this.channelId) {
             const existing = this.spectators.get(d.user_id);
             const isViewerAcc = Boolean(this.viewerClient?.user && d.user_id === this.viewerClient.user.id);
-            this.spectators.set(d.user_id, {
-              userId: d.user_id,
-              tag: existing?.tag || formatDiscordRawUser(d.member?.user)?.tag || `User_${d.user_id.slice(-4)}`,
+            this._upsertSpectator(d.user_id, d.member?.user || null, {
               isMainStreamer: false,
               isViewerAccount: isViewerAcc,
-              watching: existing?.watching || false,
+              watching: existing?.watching || isViewerAcc,
             });
+            this.voiceRtc?.addConnectedClients([d.user_id]);
             this.emitStatus();
           } else {
             this.spectators.delete(d.user_id);
@@ -655,23 +714,27 @@ class StreamService {
 
   _updateWatchersFromList(viewerIds = []) {
     const activeSet = new Set(viewerIds.map(String));
+    if (activeSet.size > 0) {
+      this.streamRtc?.addConnectedClients(Array.from(activeSet));
+      this.viewerStreamRtc?.addConnectedClients(Array.from(activeSet));
+      this._triggerImmediateKeyframe();
+    }
     for (const [uid, info] of this.spectators.entries()) {
       if (!info.isMainStreamer) {
-        info.watching = activeSet.has(uid);
+        const keepBotWatching = info.isViewerAccount && this.status.viewerState === 'watching';
+        info.watching = activeSet.has(uid) || keepBotWatching;
+        info.isWatching = info.watching;
       }
     }
     for (const vid of activeSet) {
-      if (!this.spectators.has(vid)) {
-        const isMain = Boolean(this.streamerClient?.user && vid === this.streamerClient.user.id);
-        const isViewerAcc = Boolean(this.viewerClient?.user && vid === this.viewerClient.user.id);
-        this.spectators.set(vid, {
-          userId: vid,
-          tag: `User_${vid.slice(-4)}`,
-          isMainStreamer: isMain,
-          isViewerAccount: isViewerAcc,
-          watching: true,
-        });
-      }
+      const cachedUser = this.streamerClient?.users?.cache?.get(vid) || null;
+      const isMain = Boolean(this.streamerClient?.user && vid === this.streamerClient.user.id);
+      const isViewerAcc = Boolean(this.viewerClient?.user && vid === this.viewerClient.user.id);
+      this._upsertSpectator(vid, cachedUser, {
+        isMainStreamer: isMain,
+        isViewerAccount: isViewerAcc,
+        watching: true,
+      });
     }
     this.emitStatus();
   }
@@ -738,9 +801,7 @@ class StreamService {
       }
 
       this.log(`Viewer đăng nhập: ${viewerUser.tag} (${viewerUser.id})`);
-      this.spectators.set(viewerUser.id, {
-        userId: viewerUser.id,
-        tag: viewerUser.tag,
+      this._upsertSpectator(viewerUser.id, viewerUser, {
         isMainStreamer: false,
         isViewerAccount: true,
         watching: false,
@@ -864,6 +925,7 @@ class StreamService {
         logger: (msg) => this.log(msg),
       });
       this.viewerStreamRtc.on('daveReady', () => this.emitStatus());
+      this.viewerStreamRtc.on('firstVideoPacket', () => this.emitStatus());
       await this.viewerStreamRtc.connect(15000);
 
       this.viewerClient.ws.broadcast({ op: 21, d: { stream_key: this.streamKey } });
@@ -875,8 +937,11 @@ class StreamService {
         }
       }, 15000);
 
-      const entry = this.spectators.get(viewerUser.id);
-      if (entry) entry.watching = true;
+      this._upsertSpectator(viewerUser.id, viewerUser, {
+        isMainStreamer: false,
+        isViewerAccount: true,
+        watching: true,
+      });
 
       this.status.viewerState = 'watching';
       this.emitStatus();
@@ -906,19 +971,21 @@ class StreamService {
         if (!member) {
           try { member = await guild.members.fetch(uid); } catch {}
         }
-        const tag = member?.user?.tag || member?.user?.username || `User_${uid.slice(-4)}`;
         const existing = this.spectators.get(uid);
-        this.spectators.set(uid, {
-          userId: uid,
-          tag,
+        const isViewerAcc = uid === viewerId;
+        const keepWatching = existing
+          ? Boolean(existing.watching || (isViewerAcc && this.status.viewerState === 'watching'))
+          : uid === streamerId || (isViewerAcc && this.status.viewerState === 'watching');
+        this._upsertSpectator(uid, member?.user || null, {
           isMainStreamer: uid === streamerId,
-          isViewerAccount: uid === viewerId,
-          watching: existing ? existing.watching : uid === streamerId,
+          isViewerAccount: isViewerAcc,
+          watching: keepWatching,
         });
       }
 
       for (const uid of Array.from(this.spectators.keys())) {
-        if (!activeIds.has(uid)) {
+        // Keep active connected viewer account even if guild cache lags slightly
+        if (!activeIds.has(uid) && !(uid === viewerId && this.status.viewerState === 'watching')) {
           this.spectators.delete(uid);
         }
       }
@@ -931,7 +998,7 @@ class StreamService {
   }
 
   toggleSpectatorWatching(userId) {
-    const entry = this.spectators.get(userId);
+    const entry = this.spectators.get(String(userId));
     if (!entry) return { success: false, message: 'Không tìm thấy user trong phòng.' };
 
     if (entry.isViewerAccount && this.viewerClient && this.streamKey) {
@@ -942,20 +1009,23 @@ class StreamService {
         }
         this.viewerClient.ws.broadcast({ op: 19, d: { stream_key: this.streamKey } });
         entry.watching = false;
+        entry.isWatching = false;
         this.status.viewerState = 'connected';
       } else {
         this.viewerClient.ws.broadcast({ op: 20, d: { stream_key: this.streamKey } });
         this.viewerClient.ws.broadcast({ op: 21, d: { stream_key: this.streamKey } });
         entry.watching = true;
+        entry.isWatching = true;
         this.status.viewerState = 'watching';
       }
       this.emitStatus();
-      return { success: true, entry };
+      return { success: true, isWatching: entry.watching, entry };
     }
 
     entry.watching = !entry.watching;
+    entry.isWatching = entry.watching;
     this.emitStatus();
-    return { success: true, entry };
+    return { success: true, isWatching: entry.watching, entry };
   }
 
   ensureViewerSpectating() {

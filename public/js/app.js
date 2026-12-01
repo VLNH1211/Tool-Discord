@@ -2348,7 +2348,8 @@ class App {
         loopInfo.textContent = status.lastError;
       } else if (status.running) {
         loopInfo.className = 'text-[11px] text-emerald-300 mt-1 font-mono';
-        loopInfo.textContent = `Frames: ${status.videoFramesSent || 0} • UDP pkts: ${status.udpPacketsSent || 0}`;
+        const rxInfo = typeof status.viewerVideoPacketsReceived === 'number' ? ` • RX: ${status.viewerVideoPacketsReceived}` : '';
+        loopInfo.textContent = `Frames: ${status.videoFramesSent || 0} • TX: ${status.udpPacketsSent || 0}${rxInfo}`;
       } else {
         loopInfo.className = 'text-[11px] text-[#949ba4] mt-1 font-mono';
         loopInfo.textContent = status.protocolSummary || 'Voice v8 • AEAD + DAVE E2EE';
