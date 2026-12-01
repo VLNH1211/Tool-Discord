@@ -361,6 +361,7 @@ class DaveSessionManager extends EventEmitter {
     this.downgraded = this.protocolVersion === 0;
     this.lastTransitionId = undefined;
     this.reinitializing = false;
+    this.externalSender = null;
     this.session = null;
   }
 
@@ -392,6 +393,11 @@ class DaveSessionManager extends EventEmitter {
       if (this.downgraded) {
         this.session.setPassthroughMode(true);
       }
+      if (this.externalSender) {
+        try {
+          this.session.setExternalSender(this.externalSender);
+        } catch {}
+      }
       const kp = this.session.getSerializedKeyPackage();
       this.emit('keyPackage', kp);
     } else if (this.session) {
@@ -401,8 +407,9 @@ class DaveSessionManager extends EventEmitter {
   }
 
   setExternalSender(externalSenderBuf) {
+    this.externalSender = Buffer.from(externalSenderBuf);
     if (!this.session) throw new Error('DAVE session not initialized');
-    this.session.setExternalSender(externalSenderBuf);
+    this.session.setExternalSender(this.externalSender);
   }
 
   prepareTransition(data) {
@@ -596,6 +603,7 @@ class DaveVoiceConnection extends EventEmitter {
       .replace(/^wss?:\/\//, '')
       .replace(/\/+$/, '')
       .replace(/:80$/, '');
+    this.wsProtocol = opts.wsProtocol || 'wss';
     this.rtcConnectionId = opts.rtcConnectionId || crypto.randomUUID();
     this.enableVideo = Boolean(opts.enableVideo);
     this.isViewer = Boolean(opts.isViewer);
@@ -605,6 +613,7 @@ class DaveVoiceConnection extends EventEmitter {
     this.ws = null;
     this.udp = null;
     this.dave = null;
+    this.pendingExternalSender = null;
     this.destroyed = false;
     this.ready = false;
     this.closedIntentionally = false;
@@ -729,7 +738,7 @@ class DaveVoiceConnection extends EventEmitter {
       } catch {}
     }
 
-    const wsUrl = `wss://${this.endpoint}/?v=8`;
+    const wsUrl = `${this.wsProtocol}://${this.endpoint}/?v=8`;
     this._markStage(isResume ? 'ws_resuming' : 'ws_opening');
     this.logger(`[${this.label}] Đang mở Voice Gateway v8: ${wsUrl}`);
     const ws = new WebSocket(wsUrl, {
@@ -772,7 +781,9 @@ class DaveVoiceConnection extends EventEmitter {
 
     ws.on('message', (data, isBinary) => {
       if (this.destroyed) return;
-      if (isBinary || Buffer.isBuffer(data)) {
+      // CRITICAL: In ws@8+, ALL incoming frames (text & binary) pass Buffer as `data`;
+      // ONLY `isBinary` distinguishes binary DAVE opcodes (25-30) from JSON text packets!
+      if (isBinary) {
         const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
         if (buf.length < 3) return;
         const seq = buf.readUInt16BE(0);
@@ -785,7 +796,8 @@ class DaveVoiceConnection extends EventEmitter {
 
       let pkt;
       try {
-        pkt = JSON.parse(data.toString('utf8'));
+        const text = Buffer.isBuffer(data) ? data.toString('utf8') : String(data);
+        pkt = JSON.parse(text);
       } catch {
         return;
       }
@@ -1005,6 +1017,13 @@ class DaveVoiceConnection extends EventEmitter {
   }
 
   _handleBinaryMessage(op, payload) {
+    if (op === VoiceOpcodes.DaveMlsExternalSender) {
+      this.pendingExternalSender = Buffer.from(payload);
+      if (!this.dave) {
+        this.logger(`[${this.label}][DAVE] Đã lưu đệm ExternalSender sớm (${payload.length}B)`);
+        return;
+      }
+    }
     if (!this.dave) return;
     try {
       switch (op) {
@@ -1073,6 +1092,9 @@ class DaveVoiceConnection extends EventEmitter {
     });
 
     this.dave = dave;
+    if (this.pendingExternalSender) {
+      dave.externalSender = Buffer.from(this.pendingExternalSender);
+    }
     dave.reinit();
   }
 
