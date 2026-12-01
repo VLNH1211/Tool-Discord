@@ -191,7 +191,7 @@ app.get('/api/events', (req, res) => {
 // --- STATUS & SETTINGS (PER WEB USER) ---
 
 app.get('/api/status', (req, res) => {
-  const { taskManager, accountVault, streamService, steamBooster, gateway } = req.ctx;
+  const { taskManager, accountVault, streamService, steamBooster, gateway, questService } = req.ctx;
   res.json({
     webUser: authService.sanitizeUser(req.webUser),
     storageMode: storage.mode,
@@ -202,6 +202,7 @@ app.get('/api/status', (req, res) => {
     diversity: taskManager.getDiversityStatus(),
     playtime: taskManager.getPlaytimeStatus(),
     quest: taskManager.getQuestStatus(),
+    questsOverview: questService ? questService.getOverviewStatus() : null,
     purge: taskManager.getPurgeStatus(),
     stream: streamService.getStatus(),
     autoResponder: gateway.getAutoResponderSettings(),
@@ -750,13 +751,72 @@ app.get('/api/games', (req, res) => {
   res.json({ success: true, games: presets });
 });
 
-// --- DISCORD QUESTS (ĐÃ GỠ BỎ HOÀN TOÀN) ---
-app.use('/api/quests', (req, res) => {
-  res.json({
-    success: false,
-    message: 'Tính năng Discord Quests đã bị gỡ bỏ vĩnh viễn để bảo vệ tài khoản khỏi bị Discord cảnh báo/phạt.',
-    quests: []
-  });
+// --- DISCORD QUESTS (MULTI-ACCOUNT & SAFE PACING) ---
+
+app.get('/api/quests', async (req, res) => {
+  try {
+    const accountId = req.query.accountId ? String(req.query.accountId).trim() : null;
+    const result = await req.ctx.questService.fetchQuestsForAccount(accountId);
+    if (result.status === 401) {
+      req.ctx.taskManager.broadcastEvent('accounts_update', req.ctx.accountVault.getAccounts());
+    }
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message, quests: [] });
+  }
+});
+
+app.get('/api/quests/status', (req, res) => {
+  try {
+    const accountId = req.query.accountId ? String(req.query.accountId).trim() : null;
+    res.json({
+      success: true,
+      ...req.ctx.questService.getOverviewStatus(accountId),
+    });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+app.post('/api/quests/start', async (req, res) => {
+  try {
+    const { accountId, questIds, questId, speedProfile, maxConcurrent, autoClaim } = req.body || {};
+    const ids = Array.isArray(questIds) ? questIds : (questId ? [questId] : []);
+    const result = await req.ctx.questService.startQuests(accountId || null, {
+      questIds: ids,
+      speedProfile: speedProfile || 'safe_human',
+      maxConcurrent: parseInt(maxConcurrent, 10) || 3,
+      autoClaim: Boolean(autoClaim),
+    });
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+app.post('/api/quests/stop', (req, res) => {
+  try {
+    const { accountId, questId } = req.body || {};
+    const result = req.ctx.questService.stopQuests(accountId || null, {
+      questId: questId ? String(questId) : null,
+    });
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+app.post('/api/quests/claim', async (req, res) => {
+  try {
+    const { accountId, questId } = req.body || {};
+    const result = await req.ctx.questService.claimQuestReward(accountId || null, questId);
+    if (result.status === 401) {
+      req.ctx.taskManager.broadcastEvent('accounts_update', req.ctx.accountVault.getAccounts());
+    }
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
 });
 
 // --- GAME DIVERSITY BOOSTER ---

@@ -4,6 +4,7 @@ const StreamService = require('./streamService');
 const AccountVault = require('./accountVault');
 const TaskManager = require('./taskManager');
 const SteamBoosterService = require('./steamBooster');
+const { QuestService } = require('./questService');
 const discordClient = require('./discordClient');
 
 class UserContext {
@@ -33,6 +34,14 @@ class UserContext {
       initialSteamConfig: userRecord.steamConfig || {},
       isAdmin: userRecord.role === 'admin'
     });
+    this.questService = new QuestService({
+      webUserId: userRecord.id,
+      accountVault: this.accountVault,
+      streamService: this.streamService,
+      onStatusChange: (payload) => this.taskManager.broadcastEvent('quest_update', payload),
+      onLog: (msg, level = 'INFO') => this.taskManager.addLog(msg, level)
+    });
+    this.taskManager.questService = this.questService;
 
     this.streamService.onStatusChange = (status, log) => {
       this.taskManager.broadcastEvent('stream_update', status);
@@ -129,6 +138,7 @@ class UserContext {
   }
 
   destroy() {
+    if (this.questService) this.questService.destroy();
     if (this.taskManager) this.taskManager.destroy();
     if (this.steamBooster) this.steamBooster.destroy();
   }
@@ -190,16 +200,19 @@ class ContextManager {
     let activePlaytimeCount = 0;
     let activeStreamCount = 0;
     let activeSteamCount = 0;
+    let activeQuestRunnersCount = 0;
     for (const ctx of this.contexts.values()) {
       if (ctx.taskManager?.playtimeTask?.status === 'running') activePlaytimeCount++;
       if (ctx.streamService?.status?.running) activeStreamCount++;
       if (ctx.steamBooster?.isLoggedOn) activeSteamCount++;
+      if (ctx.questService?.getOverviewStatus()?.activeAccounts?.some(a => a.running)) activeQuestRunnersCount++;
     }
     return {
       loadedContexts: this.contexts.size,
       activePlaytimeCount,
       activeStreamCount,
-      activeSteamCount
+      activeSteamCount,
+      activeQuestRunnersCount
     };
   }
 }

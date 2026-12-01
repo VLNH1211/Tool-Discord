@@ -3,10 +3,11 @@ const discordClient = require('./discordClient');
 const detectables = require('./detectables');
 
 class TaskManager {
-  constructor({ webUserId, gateway, streamService, storage, initialPlaytimeStats = {}, initialSettings = {} } = {}) {
+  constructor({ webUserId, gateway, streamService, questService = null, storage, initialPlaytimeStats = {}, initialSettings = {} } = {}) {
     this.webUserId = webUserId || 'default';
     this.gateway = gateway;
     this.streamService = streamService;
+    this.questService = questService;
     this.storage = storage || null;
     this.playtimeStatsData = (initialPlaytimeStats && typeof initialPlaytimeStats === 'object') ? { ...initialPlaytimeStats } : {};
     this._saveQueue = Promise.resolve();
@@ -125,6 +126,7 @@ class TaskManager {
       diversity: this.getDiversityStatus(),
       playtime: this.getPlaytimeStatus(),
       quest: this.getQuestStatus(),
+      questsOverview: this.questService ? this.questService.getOverviewStatus() : null,
       purge: this.getPurgeStatus(),
       autoResponder: this.gateway ? this.gateway.getAutoResponderSettings() : {},
       logs: this.logs.slice(-100)

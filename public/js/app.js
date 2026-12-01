@@ -24,8 +24,14 @@ class App {
     this.logs = [];
     this.eventSource = null;
     this.searchTimeout = null;
-    this.questFilter = 'active';
+    this.questFilter = 'uncompleted';
+    this.selectedQuestAccountId = null;
     this.cachedQuests = [];
+    this.questCounts = { uncompleted: 0, claimable: 0, claimed: 0, expired: 0, total: 0 };
+    this.selectedQuestIds = new Set();
+    this.questOverview = null;
+    this.questRunnersByAccount = new Map();
+    this._questRefreshDebounce = null;
     this.steamPollInterval = null;
     this.dashboardInitialized = false;
 
@@ -442,7 +448,7 @@ class App {
       this.renderUserProfile(data.user || null);
       if (data.diversity) this.updateDiversityUI(data.diversity);
       if (data.playtime) this.updatePlaytimeUI(data.playtime);
-      if (data.quest) this.updateQuestRunningUI(data.quest);
+      if (data.questsOverview) this.handleQuestUpdate({ overview: data.questsOverview });
       if (data.purge) this.updatePurgeUI(data.purge);
       if (data.stream) this.updateStreamUI(data.stream);
       if (data.autoResponder) this.updateAutoResponderUI(data.autoResponder);
@@ -479,8 +485,8 @@ class App {
       this.updatePlaytimeUI(JSON.parse(e.data));
     });
 
-    this.eventSource.addEventListener('quest_status', (e) => {
-      this.updateQuestRunningUI(JSON.parse(e.data));
+    this.eventSource.addEventListener('quest_update', (e) => {
+      this.handleQuestUpdate(JSON.parse(e.data));
     });
 
     this.eventSource.addEventListener('purge_status', (e) => {
@@ -525,7 +531,7 @@ class App {
       this.renderUserProfile(data.user || null);
       if (data.diversity) this.updateDiversityUI(data.diversity);
       if (data.playtime) this.updatePlaytimeUI(data.playtime);
-      if (data.quest) this.updateQuestRunningUI(data.quest);
+      if (data.questsOverview) this.handleQuestUpdate({ overview: data.questsOverview });
       if (data.purge) this.updatePurgeUI(data.purge);
       if (data.stream) this.updateStreamUI(data.stream);
       if (data.autoResponder) this.updateAutoResponderUI(data.autoResponder);
@@ -889,20 +895,35 @@ class App {
       if (curVal) playtimeSelect.value = curVal;
     }
 
-    // Populate Quests account dropdown
+    // Populate Quests account dropdown (preserves independent selectedQuestAccountId!)
     const questSelect = document.getElementById('questAccountSelect');
     if (questSelect) {
-      const curVal = questSelect.value;
-      questSelect.innerHTML = '';
-      (this.accounts || []).forEach(acc => {
-        const meta = this.getTokenHealthMeta(acc);
-        const opt = document.createElement('option');
-        opt.value = acc.id;
-        opt.textContent = `${meta.emoji} ${acc.label || acc.username} (@${acc.username}) ${meta.status === 'expired' ? '[Hết hạn]' : (acc.isActive ? '[👑 Đang cày]' : '')}`;
-        if (acc.isActive) opt.selected = true;
-        questSelect.appendChild(opt);
-      });
-      if (curVal && !questSelect.value) questSelect.value = curVal;
+      const list = this.accounts || [];
+      if (list.length === 0) {
+        questSelect.innerHTML = '<option value="">-- Chưa có Token Discord nào --</option>';
+        this.selectedQuestAccountId = null;
+      } else {
+        const stillExists = list.some(a => a.id === this.selectedQuestAccountId);
+        const curSelectExists = list.some(a => a.id === questSelect.value);
+        const activeFallback = list.find(a => a.isActive)?.id || list[0].id;
+        const preferredId = stillExists ? this.selectedQuestAccountId : (curSelectExists ? questSelect.value : activeFallback);
+        this.selectedQuestAccountId = preferredId;
+
+        questSelect.innerHTML = '';
+        list.forEach(acc => {
+          const meta = this.getTokenHealthMeta(acc);
+          const runner = this.questRunnersByAccount?.get(acc.id);
+          const activeJobs = runner ? (runner.activeCount + runner.queuedCount) : 0;
+          const opt = document.createElement('option');
+          opt.value = acc.id;
+          const statusTag = meta.status === 'expired' ? '[Hết hạn]' : (acc.isActive ? '[Nick Chính]' : '');
+          const runTag = activeJobs > 0 ? `[Đang cày ${activeJobs}]` : '';
+          opt.textContent = `${meta.emoji} ${acc.label || acc.username} (@${acc.username}) ${statusTag} ${runTag}`.trim();
+          if (acc.id === preferredId) opt.selected = true;
+          questSelect.appendChild(opt);
+        });
+      }
+      this.renderQuestMultiAccountStrip();
     }
 
     // Update active labels
@@ -2528,453 +2549,638 @@ class App {
     }
   }
 
-  // --- BADGES: QUESTS ---
-  async loadQuests() {
-    return; // Đã vô hiệu hóa hoàn toàn
-    const grid = document.getElementById('questsGrid');
-    if (!grid) return;
-    grid.innerHTML = `<div class="col-span-full text-center py-8 text-[#949ba4]"><div class="inline-block animate-spin h-6 w-6 border-b-2 border-amber-400 mb-2"></div><p>Đang quét Discord Quests từ máy chủ...</p></div>`;
-
-    try {
-      const activeAcc = (this.accounts || []).find(a => a.isActive);
-      let accToken = null;
-      try {
-        const permAccounts = (typeof this.getPermanentAccounts === 'function') ? this.getPermanentAccounts() : [];
-        const permAcc = activeAcc ? permAccounts.find(a => a.id === activeAcc.id || a.userId === activeAcc.userId) : null;
-        let storedToken = null;
-        if (typeof this.getStoredToken === 'function' && activeAcc) {
-          storedToken = this.getStoredToken(activeAcc.userId) || this.getStoredToken(activeAcc.id);
-        }
-        if (!storedToken && activeAcc) {
-          const rawTokens = JSON.parse(localStorage.getItem('discord_tokens_vault') || '{}');
-          storedToken = rawTokens[String(activeAcc.userId)] || rawTokens[String(activeAcc.id)] || null;
-        }
-        accToken = permAcc?.token || storedToken || activeAcc?.token || null;
-      } catch (err) {}
-
-      const effectiveToken = accToken || this.token || localStorage.getItem('discord_user_token');
-      if (effectiveToken) {
-        this.token = effectiveToken;
-        localStorage.setItem('discord_user_token', effectiveToken);
-      }
-
-      const headers = {};
-      if (effectiveToken) headers['Authorization'] = effectiveToken;
-
-      const res = await fetch('/api/quests', { headers });
-      const data = await res.json();
-
-      if (!data.success) {
-        grid.innerHTML = `<div class="col-span-full text-center py-8 text-rose-400">❌ ${this.escapeHtml(data.message || 'Lỗi tải danh sách Quests.')}</div>`;
-        return;
-      }
-
-      this.cachedQuests = data.quests || [];
-      this.renderQuestsGrid();
-    } catch (e) {
-      grid.innerHTML = `<div class="col-span-full text-center py-6 text-rose-400">Lỗi tải Quests: ${e.message}</div>`;
+  // --- DISCORD QUESTS AUTOMATOR (MULTI-ACCOUNT, SAFE PACING, CONCURRENT) ---
+  getSelectedQuestAccountId() {
+    const select = document.getElementById('questAccountSelect');
+    const val = select?.value || this.selectedQuestAccountId;
+    if (val && (this.accounts || []).some(a => a.id === val)) {
+      this.selectedQuestAccountId = val;
+      return val;
     }
+    const active = (this.accounts || []).find(a => a.isActive) || (this.accounts || [])[0];
+    this.selectedQuestAccountId = active ? active.id : null;
+    return this.selectedQuestAccountId;
   }
 
-  renderQuestsGrid() {
-    const grid = document.getElementById('questsGrid');
-    if (!grid) return;
+  formatQuestSeconds(sec) {
+    const s = Math.max(0, Math.floor(sec || 0));
+    if (s < 60) return `${s}s`;
+    const mins = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${mins}p ${String(rem).padStart(2, '0')}s`;
+  }
 
-    const allQuests = this.cachedQuests || [];
-    const now = new Date();
+  renderQuestMultiAccountStrip() {
+    const strip = document.getElementById('questMultiAccountActivity');
+    if (!strip) return;
 
-    const btnFilterActive = document.getElementById('filterActiveQuests');
-    const btnFilterAll = document.getElementById('filterAllQuests');
-    const countText = document.getElementById('questFilterCountText');
+    const activeRunners = Array.from(this.questRunnersByAccount.values()).filter(
+      r => r && (r.activeCount + r.queuedCount > 0)
+    );
 
-    let filtered = allQuests;
-    if (this.questFilter === 'active') {
-      filtered = allQuests.filter(q => {
-        const expiresAt = q.config?.expires_at ? new Date(q.config.expires_at) : null;
-        return !expiresAt || expiresAt >= now;
-      });
-      if (btnFilterActive && btnFilterAll) {
-        btnFilterActive.className = 'bg-amber-500/20 text-amber-300 border border-amber-500/40 px-3 py-1 rounded-lg font-bold hover:bg-amber-500/30 transition-all cursor-pointer';
-        btnFilterAll.className = 'bg-[#1e1f22] text-[#949ba4] border border-[#3f4147] px-3 py-1 rounded-lg hover:text-white transition-all cursor-pointer';
-      }
-    } else {
-      if (btnFilterActive && btnFilterAll) {
-        btnFilterActive.className = 'bg-[#1e1f22] text-[#949ba4] border border-[#3f4147] px-3 py-1 rounded-lg hover:text-white transition-all cursor-pointer';
-        btnFilterAll.className = 'bg-amber-500/20 text-amber-300 border border-amber-500/40 px-3 py-1 rounded-lg font-bold hover:bg-amber-500/30 transition-all cursor-pointer';
-      }
-    }
-
-    if (countText) {
-      countText.textContent = `Đang hiển thị: ${filtered.length} / ${allQuests.length} Quests`;
-    }
-
-    if (filtered.length === 0) {
-      grid.innerHTML = `<div class="col-span-full text-center py-8 text-[#949ba4]">Hiện không có Quest nào khả dụng hoặc bạn đã hoàn thành hết!</div>`;
+    if (activeRunners.length === 0) {
+      strip.classList.add('hidden');
+      strip.innerHTML = '';
       return;
     }
 
-    // Sort: uncompleted first
-    filtered.sort((a, b) => {
-      const aDone = Boolean(a.user_status?.completed_at);
-      const bDone = Boolean(b.user_status?.completed_at);
-      if (aDone === bDone) return 0;
-      return aDone ? 1 : -1;
-    });
+    strip.classList.remove('hidden');
+    strip.innerHTML =
+      `<span class="text-[#949ba4] font-semibold">⚡ Đang cày song song theo tài khoản:</span>` +
+      activeRunners.map(r => {
+        const isCurrent = r.accountId === this.selectedQuestAccountId;
+        const cls = isCurrent
+          ? 'bg-indigo-500/25 text-indigo-200 border-indigo-400/50'
+          : 'bg-[#1e1f22] text-emerald-300 border-emerald-500/40 hover:bg-[#2b2d31]';
+        return `<button type="button" data-acc-id="${this.escapeHtml(r.accountId)}" class="btn-switch-quest-view px-2.5 py-1 rounded-full border font-mono text-[11px] cursor-pointer transition-all ${cls}">@${this.escapeHtml(r.username || r.label)} (${r.activeCount + r.queuedCount} đang chạy)</button>`;
+      }).join('');
 
-    grid.innerHTML = filtered.map(q => {
-      const questName = q.config?.messages?.quest_name || q.config?.messages?.game_title || 'Discord Quest';
-      const gameTitle = q.config?.messages?.game_title || q.config?.application?.name || 'Game';
-      const appId = q.config?.application?.id || '';
-      const tasksObj = q.config?.task_config_v2?.tasks || q.config?.task_config?.tasks || {};
-      const isVideo = Boolean(tasksObj.WATCH_VIDEO);
-      const taskObj = tasksObj.WATCH_VIDEO || tasksObj.PLAY_ON_DESKTOP || Object.values(tasksObj)[0];
-      const targetSeconds = taskObj?.target || (isVideo ? 30 : 900);
-      const targetMins = Math.round(targetSeconds / 60);
-      const isCompleted = Boolean(q.user_status?.completed_at);
-      const isClaimed = Boolean(q.user_status?.claimed_at);
-      const expiresAt = q.config?.expires_at ? new Date(q.config.expires_at) : null;
-      const isExpired = expiresAt && expiresAt < now;
-
-      let actionButton = '';
-      if (isClaimed) {
-        actionButton = `<button disabled class="w-full bg-[#1e1f22] text-[#949ba4] py-2 rounded-xl text-xs font-semibold border border-[#3f4147] cursor-not-allowed">✅ Đã nhận thưởng</button>`;
-      } else if (isCompleted) {
-        actionButton = `<button class="btn-claim-quest w-full bg-emerald-500 hover:bg-emerald-600 text-black py-2 rounded-xl text-xs font-bold transition-all shadow-md cursor-pointer" data-id="${q.id}">🎁 Bấm Nhận Thưởng Ngay</button>`;
-      } else if (isExpired) {
-        actionButton = `<button disabled class="w-full bg-[#1e1f22] text-stone-500 py-2 rounded-xl text-xs font-semibold border border-[#3f4147] cursor-not-allowed">⏳ Đã hết hạn chiến dịch</button>`;
-      } else if (isVideo) {
-        actionButton = `<button class="btn-farm-quest w-full bg-indigo-500 hover:bg-indigo-600 text-white py-2 rounded-xl text-xs font-bold transition-all shadow-md cursor-pointer flex items-center justify-center space-x-1.5"
-          data-id="${q.id}" data-name="${this.escapeHtml(questName)}" data-appid="${appId}" data-gamename="${this.escapeHtml(gameTitle)}" data-target="${targetSeconds}">
-          <span>🎬 Xem Trailer (${targetSeconds}s & Nhận Quà)</span>
-        </button>`;
-      } else {
-        actionButton = `<button class="btn-farm-quest w-full bg-amber-500 hover:bg-amber-600 text-black py-2 rounded-xl text-xs font-bold transition-all shadow-md cursor-pointer flex items-center justify-center space-x-1.5"
-          data-id="${q.id}" data-name="${this.escapeHtml(questName)}" data-appid="${appId}" data-gamename="${this.escapeHtml(gameTitle)}" data-target="${targetSeconds}">
-          <span>⚡ Tự Động Cày (${targetMins} phút)</span>
-        </button>`;
-      }
-
-      const statusBadge = isCompleted 
-        ? '<span class="text-emerald-400 font-semibold">Hoàn thành 100%</span>' 
-        : (isExpired 
-          ? '<span class="text-stone-500 font-semibold">Đã kết thúc</span>' 
-          : (isVideo 
-            ? '<span class="text-indigo-400 font-semibold">🎬 Trailer 30s</span>' 
-            : '<span class="text-amber-300 font-semibold">🎮 Đang mở</span>'));
-
-      return `
-        <div class="bg-[#242629] rounded-2xl border ${isExpired ? 'border-[#2f3136] opacity-60' : (isVideo ? 'border-indigo-500/30 hover:border-indigo-500/60' : 'border-[#383a40] hover:border-amber-500/40')} p-5 flex flex-col justify-between space-y-4 shadow-lg transition-all group">
-          <div>
-            <div class="flex items-center justify-between text-[11px] mb-1">
-              <span class="${isVideo ? 'text-indigo-400' : 'text-amber-400'} font-mono font-bold">AppID: ${appId || 'Web/Trailer'}</span>
-              ${statusBadge}
-            </div>
-            <h3 class="text-base font-bold text-white group-hover:text-amber-300 transition-colors">${this.escapeHtml(questName)}</h3>
-            <p class="text-xs text-[#949ba4] mt-1">Trò chơi: <strong class="text-indigo-300">${this.escapeHtml(gameTitle)}</strong></p>
-          </div>
-          ${actionButton}
-        </div>
-      `;
-    }).join('');
-
-    // Wire Farm buttons
-    grid.querySelectorAll('.btn-farm-quest').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        this.showToast(`🚀 Bắt đầu cày Quest: "${btn.dataset.name}"...`, 'info');
-        btn.disabled = true;
-        btn.innerHTML = `<span class="inline-block animate-spin mr-1">↻</span><span>Đang chạy...</span>`;
-        const res = await fetch('/api/quests/start-farm', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': this.token || ''
-          },
-          body: JSON.stringify({
-            questId: btn.dataset.id,
-            questName: btn.dataset.name,
-            applicationId: btn.dataset.appid,
-            gameName: btn.dataset.gamename,
-            targetSeconds: parseInt(btn.dataset.target) || 900
-          })
-        });
-        const result = await res.json();
-        if (!result.success) {
-          this.showToast(result.message || 'Lỗi cày quest', 'error');
-          btn.disabled = false;
-          btn.textContent = '⚡ Tự Động Cày';
-        }
-      });
-    });
-
-    // Wire Claim buttons
-    grid.querySelectorAll('.btn-claim-quest').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        this.showToast('🎁 Đang nhận phần thưởng Quest...', 'info');
-        const res = await fetch('/api/quests/claim', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': this.token || ''
-          },
-          body: JSON.stringify({ questId: btn.dataset.id })
-        });
-        const result = await res.json();
-        if (result.success) {
-          this.showToast('🎉 Nhận thưởng thành công!', 'success');
-          this.loadQuests();
-        } else {
-          this.showToast(`Lỗi nhận thưởng: ${result.message}`, 'error');
-        }
+    strip.querySelectorAll('.btn-switch-quest-view').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const accId = btn.dataset.accId;
+        if (!accId || accId === this.selectedQuestAccountId) return;
+        this.selectedQuestAccountId = accId;
+        const sel = document.getElementById('questAccountSelect');
+        if (sel) sel.value = accId;
+        this.selectedQuestIds.clear();
+        this.loadQuests();
       });
     });
   }
 
-  updateQuestRunningUI(status) {
-    if (!status) return;
+  async loadQuests() {
+    const grid = document.getElementById('questsGrid');
+    const accountId = this.getSelectedQuestAccountId();
+    if (!accountId) {
+      if (grid) {
+        grid.innerHTML = `<div class="col-span-full text-center py-8 text-amber-300 text-xs">⚠️ Chưa có Token Discord nào trong Két tài khoản. Vui lòng dán Token trước!</div>`;
+      }
+      return;
+    }
 
-    const btnAuto = document.getElementById('btnAutoFarmAllQuests');
-    const btnStop = document.getElementById('btnStopQuestFarm');
+    if (grid) {
+      grid.innerHTML = `<div class="col-span-full text-center py-8 text-[#949ba4] text-xs"><div class="inline-block animate-spin h-6 w-6 rounded-full border-2 border-indigo-400 border-t-transparent mb-2"></div><p>Đang tải danh sách nhiệm vụ Discord cho tài khoản đã chọn...</p></div>`;
+    }
+
+    try {
+      const res = await fetch(`/api/quests?accountId=${encodeURIComponent(accountId)}`);
+      const data = await res.json();
+
+      if (!data.success) {
+        this.cachedQuests = [];
+        this.questCounts = { uncompleted: 0, claimable: 0, claimed: 0, expired: 0, total: 0 };
+        this.renderQuestsSummaryAndGrid();
+        if (grid) {
+          grid.innerHTML = `<div class="col-span-full text-center py-8 text-rose-400 text-xs">❌ ${this.escapeHtml(data.message || 'Lỗi tải danh sách Quests.')}</div>`;
+        }
+        return;
+      }
+
+      this.cachedQuests = Array.isArray(data.quests) ? data.quests : [];
+      this.questCounts = data.counts || { uncompleted: 0, claimable: 0, claimed: 0, expired: 0, total: this.cachedQuests.length };
+      if (data.runnerStatus) {
+        this.questRunnersByAccount.set(accountId, data.runnerStatus);
+      }
+
+      // Drop selected IDs that are no longer uncompleted/supported
+      const validIds = new Set(
+        this.cachedQuests.filter(q => q.statusCategory === 'uncompleted' && q.supported).map(q => q.id)
+      );
+      for (const id of Array.from(this.selectedQuestIds)) {
+        if (!validIds.has(id)) this.selectedQuestIds.delete(id);
+      }
+
+      this.renderAccountsVault();
+      this.renderQuestsSummaryAndGrid();
+      this.updateQuestRunnerUI();
+    } catch (e) {
+      if (grid) {
+        grid.innerHTML = `<div class="col-span-full text-center py-6 text-rose-400 text-xs">Lỗi tải Quests: ${this.escapeHtml(e.message)}</div>`;
+      }
+    }
+  }
+
+  handleQuestUpdate(payload) {
+    if (!payload) return;
+    if (payload.overview) {
+      this.questOverview = payload.overview;
+      (payload.overview.activeAccounts || []).forEach(r => {
+        if (r && r.accountId) this.questRunnersByAccount.set(r.accountId, r);
+      });
+    }
+    if (payload.runner && payload.accountId) {
+      this.questRunnersByAccount.set(payload.accountId, payload.runner);
+    }
+
+    this.renderQuestMultiAccountStrip();
+
+    const currentAccId = this.getSelectedQuestAccountId();
+    if (!currentAccId || (payload.accountId && payload.accountId !== currentAccId)) {
+      return;
+    }
+
+    const runner = this.questRunnersByAccount.get(currentAccId);
+    let needReloadCatalog = false;
+    let needFullRerender = false;
+
+    if (runner && Array.isArray(runner.jobs) && this.cachedQuests.length > 0) {
+      const jobMap = new Map(runner.jobs.map(j => [j.questId, j]));
+      this.cachedQuests.forEach(q => {
+        const job = jobMap.get(q.id);
+        if (!job) return;
+        const prevStatus = q.jobStatus || null;
+        const wasClaimable = q.statusCategory === 'claimable' || q.statusCategory === 'claimed';
+        q.jobStatus = job.status;
+        q.currentSeconds = Math.max(q.currentSeconds || 0, job.currentSeconds || 0);
+        q.progressPercent = job.progressPercent;
+        q.etaSeconds = job.etaSeconds;
+        q.jobError = job.error;
+        if (prevStatus !== job.status) {
+          needFullRerender = true;
+        }
+        if (job.completed && !wasClaimable) {
+          q.statusCategory = 'claimable';
+          q.completedAt = new Date().toISOString();
+          q.progressPercent = 100;
+          this.selectedQuestIds.delete(q.id);
+          needReloadCatalog = true;
+          needFullRerender = true;
+        }
+      });
+
+      // Recompute live counts
+      const c = { uncompleted: 0, claimable: 0, claimed: 0, expired: 0, total: this.cachedQuests.length };
+      this.cachedQuests.forEach(q => {
+        if (c[q.statusCategory] !== undefined) c[q.statusCategory]++;
+      });
+      this.questCounts = c;
+    }
+
+    this.updateQuestRunnerUI();
+    if (needFullRerender) {
+      this.renderQuestsSummaryAndGrid();
+    } else {
+      this.patchQuestCardsInPlace();
+    }
+
+    if (needReloadCatalog && !this._questRefreshDebounce) {
+      this._questRefreshDebounce = setTimeout(() => {
+        this._questRefreshDebounce = null;
+        if (document.getElementById('tab-quests') && !document.getElementById('tab-quests').classList.contains('hidden')) {
+          this.loadQuests();
+        }
+      }, 1400);
+    }
+  }
+
+  updateQuestRunnerUI() {
+    const accountId = this.getSelectedQuestAccountId();
+    const runner = accountId ? this.questRunnersByAccount.get(accountId) : null;
+
     const banner = document.getElementById('questQueueBanner');
     const titleEl = document.getElementById('questQueueCurrentTitle');
     const countBadge = document.getElementById('questQueueCountBadge');
     const timeProgress = document.getElementById('questQueueTimeProgress');
     const progressBar = document.getElementById('questQueueProgressBar');
+    const runningStatEl = document.getElementById('questStatRunning');
+    const btnAuto = document.getElementById('btnAutoFarmAllQuests');
 
-    const isRunning = status.status === 'running';
+    const jobs = runner?.jobs || [];
+    const activeJobs = jobs.filter(j => j.status === 'running' || j.status === 'enrolling');
+    const queuedJobs = jobs.filter(j => j.status === 'queued');
+    const activeTotal = activeJobs.length + queuedJobs.length;
+
+    if (runningStatEl) {
+      runningStatEl.textContent = String(activeTotal);
+    }
 
     if (btnAuto) {
-      if (isRunning) {
-        btnAuto.disabled = true;
-        btnAuto.classList.add('opacity-50', 'cursor-not-allowed');
-        btnAuto.innerHTML = `
-          <span class="inline-block animate-spin mr-1.5">↻</span>
-          <span>Đang Cày Song Song...</span>
-        `;
+      if (activeTotal > 0) {
+        btnAuto.innerHTML = `<span class="inline-block animate-spin mr-1">↻</span><span>Đang Cày (${activeTotal} nhiệm vụ)...</span>`;
       } else {
-        btnAuto.disabled = false;
-        btnAuto.classList.remove('opacity-50', 'cursor-not-allowed');
-        btnAuto.innerHTML = `<span>⚡ Cày Song Song Tất Cả Quests (Cùng Lúc)</span>`;
+        btnAuto.innerHTML = `<span>⚡ Cày Tất Cả Chưa Xong</span>`;
       }
     }
 
-    if (btnStop) {
-      btnStop.disabled = false;
-    }
-
     if (banner) {
-      if (isRunning) {
+      if (activeTotal > 0) {
         banner.classList.remove('hidden');
-        const activeList = status.activeQuests || [];
-        const runningItems = activeList.filter(q => !q.completed);
-        const doneItems = activeList.filter(q => q.completed);
+        const runningNames = activeJobs.map(j => `${j.questName} (${j.progressPercent}%)`).join(' • ');
+        const avgPct = activeJobs.length > 0
+          ? Math.round(activeJobs.reduce((acc, j) => acc + (j.progressPercent || 0), 0) / activeJobs.length)
+          : 0;
+        const maxEta = activeJobs.reduce((m, j) => Math.max(m, j.etaSeconds || 0), 0);
 
         if (titleEl) {
-          if (status.mode === 'parallel' && activeList.length > 0) {
-            titleEl.textContent = `🚀 Đang cày song song ${runningItems.length}/${activeList.length} nhiệm vụ cùng lúc!`;
-          } else {
-            titleEl.textContent = status.questName ? `Đang cày: ${status.questName}` : 'Đang cày nhiệm vụ...';
-          }
+          titleEl.textContent = `🚀 @${runner.username || ''} đang cày ${activeJobs.length} nhiệm vụ${queuedJobs.length > 0 ? ` (+${queuedJobs.length} chờ)` : ''}`;
         }
         if (countBadge) {
-          countBadge.classList.remove('hidden');
-          if (status.mode === 'parallel' && activeList.length > 0) {
-            countBadge.textContent = `⚡ Song Song: ${doneItems.length} xong / ${activeList.length} Quests`;
-          } else {
-            countBadge.textContent = `Nhiệm vụ ${status.queueIndex || 1} / ${status.queueTotal || 1}`;
-          }
+          countBadge.textContent = `⚡ ${activeJobs.length} Song Song • TB ${avgPct}%`;
         }
         if (timeProgress) {
-          const currentM = Math.floor((status.elapsedSeconds || 0) / 60);
-          const totalM = Math.ceil((status.targetSeconds || 900) / 60);
-          const remainingSec = Math.max(0, (status.targetSeconds || 900) - (status.elapsedSeconds || 0));
-          const remM = Math.floor(remainingSec / 60);
-          const remS = remainingSec % 60;
-          timeProgress.textContent = `⏱️ Tiến độ: ${status.elapsedSeconds || 0}s / ${status.targetSeconds || 900}s (~${currentM}/${totalM} phút) • Còn lại: ~${remM}m ${remS}s • Tự nhận thưởng khi 100%`;
+          timeProgress.textContent = `${runningNames || 'Đang khởi tạo...'} • Ước tính xong phiên hiện tại: ~${this.formatQuestSeconds(maxEta)}`;
         }
         if (progressBar) {
-          progressBar.style.width = `${status.percentage || 0}%`;
+          progressBar.style.width = `${avgPct}%`;
         }
-      } else if (status.status === 'completed') {
-        if (status.queueTotal > 0) {
-          banner.classList.remove('hidden');
-          if (titleEl) {
-            titleEl.textContent = '🏆🎉 ĐÃ HOÀN THÀNH TẤT CẢ NHIỆM VỤ SONG SONG & TỰ ĐỘNG NHẬN THƯỞNG!';
-          }
-          if (countBadge) countBadge.textContent = `100% Hoàn tất`;
-          if (timeProgress) timeProgress.textContent = 'Toàn bộ phần thưởng (Orbs, Avatar...) đã được nạp vào tài khoản Discord!';
-          if (progressBar) progressBar.style.width = '100%';
-        } else {
-          banner.classList.add('hidden');
-        }
-        if (btnAuto) {
-          btnAuto.disabled = false;
-          btnAuto.classList.remove('opacity-50', 'cursor-not-allowed');
-          btnAuto.innerHTML = `<span>⚡ Cày Song Song Tất Cả Quests (Cùng Lúc)</span>`;
-        }
-        setTimeout(() => this.loadQuests(), 1500);
-      } else if (status.status === 'stopped') {
+      } else if (jobs.some(j => j.status === 'completed')) {
+        const doneCount = jobs.filter(j => j.status === 'completed').length;
         banner.classList.remove('hidden');
-        if (titleEl) titleEl.textContent = '⏹ Đã dừng tiến trình cày Quests';
-        if (timeProgress) timeProgress.textContent = 'Đã tạm dừng. Bấm "⚡ Cày Song Song Tất Cả Quests" để tiếp tục.';
-        if (progressBar) progressBar.style.width = '0%';
+        if (titleEl) titleEl.textContent = `🎉 Hoàn thành ${doneCount} nhiệm vụ gần nhất cho @${runner?.username || 'tài khoản'}!`;
+        if (countBadge) countBadge.textContent = `100% Hoàn tất`;
+        if (timeProgress) timeProgress.textContent = `Bạn có thể bấm "🎁 Nhận Thưởng Ngay" hoặc kiểm tra trong Discord.`;
+        if (progressBar) progressBar.style.width = '100%';
       } else {
         banner.classList.add('hidden');
       }
     }
+  }
 
-    // Update individual buttons in grid
+  patchQuestCardsInPlace() {
     const grid = document.getElementById('questsGrid');
-    if (grid) {
-      const activeMap = new Map();
-      if (status.activeQuests && status.activeQuests.length > 0) {
-        status.activeQuests.forEach(q => activeMap.set(q.id, q));
-      }
+    if (!grid) return;
 
-      grid.querySelectorAll('.btn-farm-quest').forEach(btn => {
-        const questId = btn.dataset.id;
-        if (isRunning) {
-          if (status.mode === 'parallel' && activeMap.has(questId)) {
-            const item = activeMap.get(questId);
-            btn.disabled = true;
-            if (item.completed) {
-              btn.className = 'btn-farm-quest w-full bg-emerald-500 text-black py-2.5 rounded-xl text-xs font-bold transition-all shadow-md flex items-center justify-center space-x-1';
-              btn.innerHTML = `<span>✅ Hoàn thành 100% & Đã Claim</span>`;
-            } else {
-              const p = item.percentage || 0;
-              btn.className = 'btn-farm-quest w-full bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 text-black p-2 rounded-xl text-xs font-bold transition-all shadow-lg cursor-wait flex flex-col items-center justify-center space-y-1.5 border border-amber-300';
-              btn.innerHTML = `
-                <div class="flex items-center justify-between w-full px-1 text-[11px] font-mono">
-                  <span class="flex items-center"><span class="inline-block animate-spin mr-1">↻</span>Đang cày:</span>
-                  <span>${item.elapsedSeconds || 0}s / ${item.targetSeconds || 900}s (${p}%)</span>
-                </div>
-                <div class="w-full bg-black/30 h-2 rounded-full overflow-hidden p-0.5">
-                  <div class="bg-white h-full rounded-full transition-all duration-300" style="width: ${p}%"></div>
-                </div>
-              `;
-            }
-          } else if (questId === status.questId) {
-            btn.disabled = true;
-            btn.className = 'btn-farm-quest w-full bg-amber-600 text-black py-2 rounded-xl text-xs font-bold transition-all shadow-md cursor-wait flex items-center justify-center space-x-1.5';
-            btn.innerHTML = `<span class="inline-block animate-spin mr-1">↻</span><span>Đang cày (${status.percentage || 0}%)</span>`;
-          } else {
-            btn.disabled = true;
-            btn.classList.add('opacity-40', 'cursor-not-allowed');
-          }
-        } else {
-          btn.disabled = false;
-          btn.classList.remove('opacity-40', 'cursor-not-allowed');
+    this.updateQuestSelectionToolbar();
+
+    // Update top counters
+    const setText = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
+    const counts = this.questCounts || { uncompleted: 0, claimable: 0, claimed: 0, expired: 0, total: 0 };
+    const doneTotal = (counts.claimable || 0) + (counts.claimed || 0);
+    setText('questStatUncompleted', counts.uncompleted || 0);
+    setText('questStatClaimable', counts.claimable || 0);
+    setText('questStatTotal', `${doneTotal} / ${counts.total || 0}`);
+    setText('qCountUncompleted', counts.uncompleted || 0);
+    setText('qCountClaimable', counts.claimable || 0);
+    setText('qCountClaimed', counts.claimed || 0);
+    setText('qCountAll', counts.total || 0);
+
+    const questMap = new Map(this.cachedQuests.map(q => [q.id, q]));
+    grid.querySelectorAll('[data-quest-card]').forEach(card => {
+      const qid = card.dataset.questCard;
+      const q = questMap.get(qid);
+      if (!q) return;
+      const pctEl = card.querySelector('.q-progress-text');
+      const barEl = card.querySelector('.q-progress-bar');
+      const statusEl = card.querySelector('.q-status-pill');
+      const btnArea = card.querySelector('.q-action-area');
+
+      const pct = q.progressPercent || 0;
+      const isActiveJob = q.jobStatus === 'running' || q.jobStatus === 'enrolling' || q.jobStatus === 'queued';
+      if (pctEl) {
+        const etaStr = isActiveJob && q.etaSeconds > 0 ? ` • còn ~${this.formatQuestSeconds(q.etaSeconds)}` : '';
+        pctEl.textContent = `${this.formatQuestSeconds(q.currentSeconds)} / ${this.formatQuestSeconds(q.targetSeconds)} (${pct}%)${etaStr}`;
+      }
+      if (barEl) {
+        barEl.style.width = `${pct}%`;
+      }
+      if (statusEl) {
+        statusEl.innerHTML = this._buildQuestStatusPillHtml(q);
+      }
+      if (btnArea && q.jobStatus) {
+        const curState = btnArea.dataset.renderedState || '';
+        const targetState = `${q.statusCategory}:${q.jobStatus}`;
+        if (curState !== targetState) {
+          btnArea.dataset.renderedState = targetState;
+          btnArea.innerHTML = this._buildQuestActionBtnHtml(q);
+          this._bindSingleCardButtons(btnArea);
         }
-      });
+      }
+    });
+  }
+
+  updateQuestSelectionToolbar() {
+    const selCountEl = document.getElementById('questSelectedCount');
+    const btnSel = document.getElementById('btnStartSelectedQuests');
+    const btnSelectAll = document.getElementById('btnSelectAllQuests');
+    const eligibleIds = this.cachedQuests
+      .filter(q => q.statusCategory === 'uncompleted' && q.supported && q.jobStatus !== 'running' && q.jobStatus !== 'enrolling' && q.jobStatus !== 'queued')
+      .map(q => q.id);
+
+    const count = this.selectedQuestIds.size;
+    if (selCountEl) selCountEl.textContent = String(count);
+    if (btnSel) {
+      btnSel.disabled = count === 0;
+      btnSel.className = count > 0
+        ? 'bg-indigo-600 hover:bg-indigo-500 text-white px-3.5 py-2 rounded-xl font-bold transition-all shadow-md cursor-pointer'
+        : 'bg-indigo-600/40 text-indigo-300 border border-indigo-500/30 px-3.5 py-2 rounded-xl font-bold transition-all cursor-not-allowed';
+    }
+    if (btnSelectAll) {
+      const allSelected = eligibleIds.length > 0 && eligibleIds.every(id => this.selectedQuestIds.has(id));
+      btnSelectAll.textContent = allSelected ? '⬜ Bỏ chọn tất cả' : '☑️ Chọn tất cả chưa xong';
     }
   }
 
-  async startAutoFarmAllQuests() {
-    const activeAcc = (this.accounts || []).find(a => a.isActive);
-    let accToken = null;
-    try {
-      const permAccounts = (typeof this.getPermanentAccounts === 'function') ? this.getPermanentAccounts() : [];
-      const permAcc = activeAcc ? permAccounts.find(a => a.id === activeAcc.id || a.userId === activeAcc.userId) : null;
-      let storedToken = null;
-      if (typeof this.getStoredToken === 'function' && activeAcc) {
-        storedToken = this.getStoredToken(activeAcc.userId) || this.getStoredToken(activeAcc.id);
-      }
-      if (!storedToken && activeAcc) {
-        const rawTokens = JSON.parse(localStorage.getItem('discord_tokens_vault') || '{}');
-        storedToken = rawTokens[String(activeAcc.userId)] || rawTokens[String(activeAcc.id)] || null;
-      }
-      accToken = permAcc?.token || storedToken || activeAcc?.token || null;
-    } catch (err) {}
+  _buildQuestStatusPillHtml(q) {
+    if (q.jobStatus === 'running') {
+      return '<span class="px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 text-[10px] font-bold animate-pulse">● Đang cày...</span>';
+    }
+    if (q.jobStatus === 'enrolling') {
+      return '<span class="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-bold">↻ Đang nhận...</span>';
+    }
+    if (q.jobStatus === 'queued') {
+      return '<span class="px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300 border border-blue-500/40 text-[10px] font-bold">⏳ Trong hàng chờ</span>';
+    }
+    if (q.statusCategory === 'claimed') {
+      return '<span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">✅ Đã nhận thưởng</span>';
+    }
+    if (q.statusCategory === 'claimable') {
+      return '<span class="px-2 py-0.5 rounded-full bg-emerald-500/25 text-emerald-300 border border-emerald-400/50 text-[10px] font-bold">🎁 Xong 100%</span>';
+    }
+    if (q.statusCategory === 'expired') {
+      return '<span class="px-2 py-0.5 rounded-full bg-stone-500/20 text-stone-400 border border-stone-500/30 text-[10px] font-bold">Hết hạn</span>';
+    }
+    return '<span class="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">Chưa hoàn thành</span>';
+  }
 
-    const effectiveToken = accToken || this.token || localStorage.getItem('discord_user_token');
-    if (effectiveToken) {
-      this.token = effectiveToken;
-      localStorage.setItem('discord_user_token', effectiveToken);
+  _buildQuestActionBtnHtml(q) {
+    if (q.statusCategory === 'claimed') {
+      return `<button disabled class="w-full bg-[#1e1f22] text-[#949ba4] py-2 rounded-xl text-xs font-semibold border border-[#3f4147] cursor-not-allowed">✅ Đã nhận ${this.escapeHtml(q.rewardName)}</button>`;
+    }
+    if (q.statusCategory === 'claimable') {
+      return `<button type="button" class="btn-claim-quest w-full bg-emerald-500 hover:bg-emerald-400 text-black py-2 rounded-xl text-xs font-black transition-all shadow-md cursor-pointer" data-id="${this.escapeHtml(q.id)}">🎁 Nhận Thưởng (${this.escapeHtml(q.rewardName)})</button>`;
+    }
+    if (q.statusCategory === 'expired') {
+      return `<button disabled class="w-full bg-[#1e1f22] text-stone-500 py-2 rounded-xl text-xs font-semibold border border-[#3f4147] cursor-not-allowed">⏳ Chiến dịch đã kết thúc</button>`;
+    }
+    if (!q.supported) {
+      return `<button disabled class="w-full bg-[#1e1f22] text-stone-400 py-2 rounded-xl text-xs font-semibold border border-[#3f4147] cursor-not-allowed">🔒 ${this.escapeHtml(q.unsupportedReason || 'Chưa hỗ trợ')}</button>`;
+    }
+    if (q.jobStatus === 'running' || q.jobStatus === 'enrolling' || q.jobStatus === 'queued') {
+      return `<button type="button" class="btn-stop-single-quest w-full bg-rose-600/80 hover:bg-rose-500 text-white py-2 rounded-xl text-xs font-bold transition-all shadow-md cursor-pointer" data-id="${this.escapeHtml(q.id)}">⏹ Dừng nhiệm vụ này</button>`;
+    }
+    const label = q.isVideo
+      ? `▶️ Cày Video (${this.formatQuestSeconds(q.targetSeconds - q.currentSeconds)})`
+      : `▶️ Cày Game (${Math.max(1, Math.ceil((q.targetSeconds - q.currentSeconds) / 60))} phút)`;
+    return `<button type="button" class="btn-farm-single-quest w-full bg-[#5865f2] hover:bg-[#4752c4] text-white py-2 rounded-xl text-xs font-bold transition-all shadow-md cursor-pointer" data-id="${this.escapeHtml(q.id)}">${label}</button>`;
+  }
+
+  _bindSingleCardButtons(scopeEl) {
+    scopeEl.querySelectorAll('.btn-farm-single-quest').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.startQuestsByIds([btn.dataset.id]);
+      });
+    });
+    scopeEl.querySelectorAll('.btn-stop-single-quest').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.stopQuestFarm(btn.dataset.id);
+      });
+    });
+    scopeEl.querySelectorAll('.btn-claim-quest').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.claimQuestReward(btn.dataset.id);
+      });
+    });
+  }
+
+  renderQuestsSummaryAndGrid() {
+    const grid = document.getElementById('questsGrid');
+    if (!grid) return;
+
+    const counts = this.questCounts || { uncompleted: 0, claimable: 0, claimed: 0, expired: 0, total: 0 };
+    const setText = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
+    const doneTotal = (counts.claimable || 0) + (counts.claimed || 0);
+
+    setText('questStatUncompleted', counts.uncompleted || 0);
+    setText('questStatClaimable', counts.claimable || 0);
+    setText('questStatTotal', `${doneTotal} / ${counts.total || 0}`);
+    setText('qCountUncompleted', counts.uncompleted || 0);
+    setText('qCountClaimable', counts.claimable || 0);
+    setText('qCountClaimed', counts.claimed || 0);
+    setText('qCountAll', counts.total || 0);
+
+    const badge = document.getElementById('sidebarQuestBadge');
+    if (badge && counts.total > 0) {
+      badge.textContent = `${counts.uncompleted} mở`;
     }
 
-    if (!this.token) {
-      this.openTokenModal();
+    document.querySelectorAll('.quest-filter-btn').forEach(btn => {
+      const active = btn.dataset.qfilter === this.questFilter;
+      btn.className = active
+        ? 'quest-filter-btn bg-amber-500/20 text-amber-300 border border-amber-500/40 px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer'
+        : 'quest-filter-btn bg-[#1e1f22] text-[#949ba4] border border-[#3f4147] px-3 py-1.5 rounded-lg hover:text-white transition-all cursor-pointer';
+    });
+
+    let filtered = this.cachedQuests || [];
+    if (this.questFilter !== 'all') {
+      filtered = filtered.filter(q => q.statusCategory === this.questFilter);
+    }
+
+    this.updateQuestSelectionToolbar();
+
+    if (filtered.length === 0) {
+      const emptyMsg = this.questFilter === 'uncompleted'
+        ? 'Tài khoản này không còn nhiệm vụ nào chưa hoàn thành!'
+        : 'Không có nhiệm vụ nào trong mục lọc này.';
+      grid.innerHTML = `<div class="col-span-full text-center py-10 text-[#949ba4] text-xs">${emptyMsg}</div>`;
       return;
     }
 
-    const btnAuto = document.getElementById('btnAutoFarmAllQuests');
-    if (btnAuto) {
-      btnAuto.disabled = true;
-      btnAuto.classList.add('opacity-50', 'cursor-not-allowed');
-      btnAuto.innerHTML = `<span class="inline-block animate-spin mr-1.5">↻</span><span>Đang khởi động...</span>`;
+    const taskLabelMap = {
+      WATCH_VIDEO: '🎬 Xem Video',
+      WATCH_VIDEO_ON_MOBILE: '📱 Video Mobile',
+      PLAY_ON_DESKTOP: '🎮 Chơi Game Desktop',
+      PLAY_ACTIVITY: '🕹️ Hoạt Động',
+      STREAM_ON_DESKTOP: '📺 Stream Desktop',
+    };
+
+    grid.innerHTML = filtered.map(q => {
+      const isSelected = this.selectedQuestIds.has(q.id);
+      const isActiveJob = q.jobStatus === 'running' || q.jobStatus === 'enrolling' || q.jobStatus === 'queued';
+      const canCheck = q.statusCategory === 'uncompleted' && q.supported && !isActiveJob;
+      const expStr = q.expiresAt
+        ? `Hết hạn ${new Date(q.expiresAt).toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' })}`
+        : '';
+      const taskBadge = taskLabelMap[q.taskType] || q.taskType;
+      const pct = q.progressPercent || 0;
+      const etaStr = isActiveJob && q.etaSeconds > 0 ? ` • còn ~${this.formatQuestSeconds(q.etaSeconds)}` : '';
+
+      const borderCls = isActiveJob
+        ? 'border-indigo-400 shadow-indigo-500/20'
+        : (isSelected ? 'border-amber-400/70' : 'border-[#383a40] hover:border-[#5865f2]/60');
+
+      const heroHtml = q.heroImage
+        ? `<div class="relative h-28 bg-[#1e1f22] overflow-hidden border-b border-[#383a40]">
+             <img src="${this.escapeHtml(q.heroImage)}" alt="" class="w-full h-full object-cover opacity-85" onerror="this.parentElement.style.display='none'">
+             <div class="absolute inset-0 bg-gradient-to-t from-[#242629] via-transparent to-black/30"></div>
+             <div class="absolute top-2 left-2 flex items-center space-x-1.5">
+               <span class="px-2 py-0.5 rounded-md bg-black/70 text-[10px] font-bold text-gray-200 border border-white/10">${taskBadge}</span>
+             </div>
+             ${q.rewardOrbs ? `<div class="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-indigo-600/90 text-white text-[10px] font-black border border-indigo-300/40 shadow">💎 +${q.rewardOrbs} Orbs</div>` : ''}
+           </div>`
+        : `<div class="px-4 pt-3 flex items-center justify-between">
+             <span class="px-2 py-0.5 rounded-md bg-[#1e1f22] text-[10px] font-bold text-gray-300 border border-[#3f4147]">${taskBadge}</span>
+             ${q.rewardOrbs ? `<span class="px-2 py-0.5 rounded-full bg-indigo-600/80 text-white text-[10px] font-black">💎 +${q.rewardOrbs} Orbs</span>` : ''}
+           </div>`;
+
+      return `
+        <div data-quest-card="${this.escapeHtml(q.id)}" class="bg-[#242629] rounded-2xl border ${borderCls} overflow-hidden flex flex-col justify-between shadow-lg transition-all">
+          ${heroHtml}
+          <div class="p-4 flex-1 flex flex-col justify-between space-y-3">
+            <div class="space-y-1.5">
+              <div class="flex items-start justify-between gap-2">
+                <label class="flex items-start space-x-2 ${canCheck ? 'cursor-pointer' : ''} flex-1 min-w-0">
+                  ${canCheck
+                    ? `<input type="checkbox" class="quest-select-cb mt-1 w-4 h-4 accent-[#5865f2] rounded flex-shrink-0 cursor-pointer" data-id="${this.escapeHtml(q.id)}" ${isSelected ? 'checked' : ''}>`
+                    : ''}
+                  <div class="min-w-0">
+                    <h3 class="text-sm font-black text-white leading-snug line-clamp-2">${this.escapeHtml(q.questName)}</h3>
+                    <div class="text-[11px] text-[#949ba4] truncate mt-0.5">
+                      <span>${this.escapeHtml(q.publisher)}</span>
+                      ${expStr ? `<span class="mx-1">•</span><span>${expStr}</span>` : ''}
+                    </div>
+                  </div>
+                </label>
+                <div class="q-status-pill flex-shrink-0">${this._buildQuestStatusPillHtml(q)}</div>
+              </div>
+
+              <p class="text-xs text-[#b5bac1] leading-relaxed line-clamp-2">${this.escapeHtml(q.taskDescription)}</p>
+              <div class="text-[11px] text-fuchsia-300 font-semibold">🎁 Phần thưởng: ${this.escapeHtml(q.rewardName)}</div>
+            </div>
+
+            <div class="space-y-2.5 pt-1">
+              <div class="space-y-1">
+                <div class="flex items-center justify-between text-[11px] font-mono text-[#949ba4]">
+                  <span>Tiến độ</span>
+                  <span class="q-progress-text text-gray-200">${this.formatQuestSeconds(q.currentSeconds)} / ${this.formatQuestSeconds(q.targetSeconds)} (${pct}%)${etaStr}</span>
+                </div>
+                <div class="w-full bg-[#1e1f22] h-2 rounded-full overflow-hidden border border-[#3f4147]">
+                  <div class="q-progress-bar h-full bg-gradient-to-r from-[#5865f2] to-emerald-400 rounded-full transition-all duration-300" style="width: ${pct}%"></div>
+                </div>
+              </div>
+
+              ${q.jobError ? `<div class="text-[11px] text-rose-400 font-mono break-words">❌ ${this.escapeHtml(q.jobError)}</div>` : ''}
+
+              <div class="q-action-area" data-rendered-state="${q.statusCategory}:${q.jobStatus || 'idle'}">
+                ${this._buildQuestActionBtnHtml(q)}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    grid.querySelectorAll('.quest-select-cb').forEach(cb => {
+      cb.addEventListener('change', () => {
+        const id = cb.dataset.id;
+        if (cb.checked) this.selectedQuestIds.add(id);
+        else this.selectedQuestIds.delete(id);
+        this.updateQuestSelectionToolbar();
+      });
+    });
+    this._bindSingleCardButtons(grid);
+  }
+
+  toggleSelectAllUncompletedQuests() {
+    const eligibleIds = this.cachedQuests
+      .filter(q => q.statusCategory === 'uncompleted' && q.supported && q.jobStatus !== 'running' && q.jobStatus !== 'enrolling' && q.jobStatus !== 'queued')
+      .map(q => q.id);
+    if (eligibleIds.length === 0) return;
+
+    const allSelected = eligibleIds.every(id => this.selectedQuestIds.has(id));
+    if (allSelected) {
+      this.selectedQuestIds.clear();
+    } else {
+      eligibleIds.forEach(id => this.selectedQuestIds.add(id));
+    }
+    this.renderQuestsSummaryAndGrid();
+  }
+
+  async startQuestsByIds(questIds) {
+    const accountId = this.getSelectedQuestAccountId();
+    if (!accountId) {
+      this.showToast('Vui lòng chọn tài khoản Discord cần cày nhiệm vụ.', 'error');
+      return;
+    }
+    if (!Array.isArray(questIds) || questIds.length === 0) {
+      this.showToast('Chưa có nhiệm vụ hợp lệ nào được chọn.', 'warn');
+      return;
     }
 
-    this.showToast('🚀 Đang quét & kích hoạt cày song song tất cả Discord Quests...', 'info');
+    const speedProfile = document.getElementById('questSpeedProfileSelect')?.value || 'safe_human';
+    const maxConcurrent = parseInt(document.getElementById('questMaxConcurrentSelect')?.value || '3', 10) || 3;
+    const autoClaim = Boolean(document.getElementById('questAutoClaimToggle')?.checked);
+
     try {
-      const res = await fetch('/api/quests/start-farm-all', {
+      const res = await fetch('/api/quests/start', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': this.token
-        },
-        body: JSON.stringify({ userToken: this.token })
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountId, questIds, speedProfile, maxConcurrent, autoClaim })
       });
       const data = await res.json();
       if (!data.success) {
-        this.showToast(data.message || 'Lỗi bắt đầu cày Quests', 'error');
-        if (btnAuto) {
-          btnAuto.disabled = false;
-          btnAuto.classList.remove('opacity-50', 'cursor-not-allowed');
-          btnAuto.innerHTML = `<span>⚡ Cày Song Song Tất Cả Quests (Cùng Lúc)</span>`;
-        }
-      } else if (data.total === 0) {
-        this.showToast(data.message || 'Tài khoản hiện tại không có nhiệm vụ nào cần cày.', 'info');
-        if (btnAuto) {
-          btnAuto.disabled = false;
-          btnAuto.classList.remove('opacity-50', 'cursor-not-allowed');
-          btnAuto.innerHTML = `<span>⚡ Cày Song Song Tất Cả Quests (Cùng Lúc)</span>`;
-        }
-        await this.loadQuests();
-      } else {
-        const msg = data.videoTotal 
-          ? `🔥 Đang chạy song song ${data.total} nhiệm vụ (${data.videoTotal} video trailer + ${data.gameTotal || (data.total - data.videoTotal)} game)!` 
-          : (data.message || `Đang chạy song song ${data.total} nhiệm vụ!`);
-        this.showToast(msg, 'success');
-        if (btnAuto) {
-          btnAuto.disabled = true;
-          btnAuto.classList.add('opacity-80', 'cursor-wait');
-          btnAuto.innerHTML = `<span class="inline-block animate-spin mr-1.5">↻</span><span>⚡ Đang cày song song (${data.total} Quests)...</span>`;
-        }
+        this.showToast(data.message || 'Không thể khởi chạy nhiệm vụ.', 'error');
+        return;
       }
+      if (data.runner) {
+        this.handleQuestUpdate({ accountId, runner: data.runner });
+      }
+      this.showToast(`🚀 Đã đưa ${data.queuedIds.length} nhiệm vụ vào tiến trình cày (chống phát hiện)!`, 'success');
     } catch (e) {
-      this.showToast(`Lỗi: ${e.message}`, 'error');
-      if (btnAuto) {
-        btnAuto.disabled = false;
-        btnAuto.classList.remove('opacity-50', 'cursor-not-allowed');
-        btnAuto.innerHTML = `<span>⚡ Cày Song Song Tất Cả Quests (Cùng Lúc)</span>`;
-      }
+      this.showToast(`Lỗi khởi chạy Quests: ${e.message}`, 'error');
     }
   }
 
-  async stopQuestFarm() {
-    const btnStop = document.getElementById('btnStopQuestFarm');
-    if (btnStop) {
-      btnStop.innerHTML = `<span class="inline-block animate-spin mr-1">↻</span><span>Đang dừng...</span>`;
+  startSelectedQuests() {
+    const ids = Array.from(this.selectedQuestIds);
+    this.startQuestsByIds(ids);
+  }
+
+  startAutoFarmAllQuests() {
+    const ids = this.cachedQuests
+      .filter(q => q.statusCategory === 'uncompleted' && q.supported && q.jobStatus !== 'running' && q.jobStatus !== 'enrolling' && q.jobStatus !== 'queued')
+      .map(q => q.id);
+    if (ids.length === 0) {
+      this.showToast('Tài khoản này không còn nhiệm vụ chưa xong nào cần cày.', 'info');
+      return;
     }
-    this.showToast('⏹ Đang dừng tiến trình cày Quests...', 'warn');
+    this.startQuestsByIds(ids);
+  }
+
+  async stopQuestFarm(questId = null) {
+    const accountId = this.getSelectedQuestAccountId();
+    if (!accountId) return;
+
     try {
-      const res = await fetch('/api/quests/stop-farm', {
+      const res = await fetch('/api/quests/stop', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': this.token || ''
-        }
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountId, questId })
       });
       const data = await res.json();
       if (data.success) {
-        this.showToast('Đã dừng toàn bộ tiến trình cày Quests thành công!', 'info');
-        this.updateQuestRunningUI({ status: 'stopped' });
+        if (data.runner) {
+          this.handleQuestUpdate({ accountId, runner: data.runner });
+        }
+        this.showToast(questId ? '⏹ Đã dừng nhiệm vụ đã chọn.' : '⏹ Đã dừng toàn bộ nhiệm vụ trên tài khoản này.', 'warn');
+        await this.loadQuests();
       }
     } catch (e) {
-      this.showToast(`Lỗi: ${e.message}`, 'error');
-    } finally {
-      if (btnStop) {
-        btnStop.innerHTML = `<span>⏹ Dừng Lại</span>`;
+      this.showToast(`Lỗi dừng Quests: ${e.message}`, 'error');
+    }
+  }
+
+  async claimQuestReward(questId) {
+    const accountId = this.getSelectedQuestAccountId();
+    if (!accountId || !questId) return;
+
+    this.showToast('🎁 Đang gửi yêu cầu nhận phần thưởng...', 'info');
+    try {
+      const res = await fetch('/api/quests/claim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountId, questId })
+      });
+      const data = await res.json();
+      if (data.success) {
+        this.showToast('🎉 Nhận phần thưởng thành công!', 'success');
+        await this.loadQuests();
+      } else if (data.captchaRequired) {
+        this.showToast(data.message, 'warn');
+      } else {
+        this.showToast(`Lỗi nhận thưởng: ${data.message || 'Không rõ'}`, 'error');
       }
+    } catch (e) {
+      this.showToast(`Lỗi nhận thưởng: ${e.message}`, 'error');
     }
   }
 
@@ -3086,7 +3292,10 @@ class App {
         document.getElementById(targetTab)?.classList.remove('hidden');
 
         // Tab-specific loaders
-        if (targetTab === 'tab-badges') this.loadQuests();
+        if (targetTab === 'tab-quests') {
+          this.renderAccountsVault();
+          this.loadQuests();
+        }
         if (targetTab === 'tab-friends') this.loadFriends();
         if (targetTab === 'tab-servers') this.loadServers();
         if (targetTab === 'tab-security') {
@@ -3216,67 +3425,24 @@ class App {
     document.getElementById('btnUpdateStreamPresence')?.addEventListener('click', () => this.updateStreamPresence());
     document.getElementById('btnEnsureSpectating')?.addEventListener('click', () => this.ensureSpectating());
 
-    // Quests Controls
+    // Quests Controls (independent account selection, never mutates Main Account)
     document.getElementById('questAccountSelect')?.addEventListener('change', async (e) => {
       const accountId = e.target.value;
       if (!accountId) return;
-      const select = e.target;
-      try {
-        select.disabled = true;
-        this.showToast('Đang chuyển tài khoản và nạp Discord Quests...', 'info');
-        await this.switchAccount(accountId);
-      } finally {
-        select.disabled = false;
-      }
-    });
-    document.getElementById('btnRunQuickVideoQuest')?.addEventListener('click', async () => {
-      const input = document.getElementById('quickVideoQuestId');
-      const val = input?.value?.trim();
-      if (!val) {
-        this.showToast('Vui lòng dán Quest ID hoặc link video vào ô!', 'error');
-        input?.focus();
-        return;
-      }
-      const btn = document.getElementById('btnRunQuickVideoQuest');
-      const originalHtml = btn.innerHTML;
-      try {
-        btn.disabled = true;
-        btn.innerHTML = `<span class="inline-block animate-spin mr-1">↻</span><span>Đang xử lý...</span>`;
-        this.showToast('🎬 Đang kích hoạt video quest và nhận quà...', 'info');
-
-        const res = await fetch('/api/quests/instant-video', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': this.token
-          },
-          body: JSON.stringify({ questId: val, duration: 30 })
-        });
-        const data = await res.json();
-        if (data.success) {
-          this.showToast(data.message || '🎉 Đã hoàn tất video quest và nhận quà thành công!', 'success');
-          input.value = '';
-          await this.loadQuests();
-        } else {
-          this.showToast(data.message || 'Lỗi xử lý video quest.', 'error');
-        }
-      } catch (err) {
-        this.showToast(`Lỗi: ${err.message}`, 'error');
-      } finally {
-        btn.disabled = false;
-        btn.innerHTML = originalHtml;
-      }
+      this.selectedQuestAccountId = accountId;
+      this.selectedQuestIds.clear();
+      await this.loadQuests();
     });
     document.getElementById('btnRefreshQuests')?.addEventListener('click', () => this.loadQuests());
+    document.getElementById('btnSelectAllQuests')?.addEventListener('click', () => this.toggleSelectAllUncompletedQuests());
+    document.getElementById('btnStartSelectedQuests')?.addEventListener('click', () => this.startSelectedQuests());
     document.getElementById('btnAutoFarmAllQuests')?.addEventListener('click', () => this.startAutoFarmAllQuests());
-    document.getElementById('btnStopQuestFarm')?.addEventListener('click', () => this.stopQuestFarm());
-    document.getElementById('filterActiveQuests')?.addEventListener('click', () => {
-      this.questFilter = 'active';
-      this.renderQuestsGrid();
-    });
-    document.getElementById('filterAllQuests')?.addEventListener('click', () => {
-      this.questFilter = 'all';
-      this.renderQuestsGrid();
+    document.getElementById('btnStopQuestFarm')?.addEventListener('click', () => this.stopQuestFarm(null));
+    document.querySelectorAll('.quest-filter-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.questFilter = btn.dataset.qfilter || 'uncompleted';
+        this.renderQuestsSummaryAndGrid();
+      });
     });
 
     // Presence Studio Controls

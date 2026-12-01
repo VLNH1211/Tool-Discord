@@ -17,6 +17,7 @@ class DiscordGatewayManager {
     this.lastSequence = null;
     this.isConnected = false;
     this.currentActivity = null;
+    this.currentActivities = null;
     this.gameStartTime = null;
     this.logger = null;
     this.onAuthFailure = null;
@@ -180,14 +181,18 @@ class DiscordGatewayManager {
           this.sessionId = d.session_id;
           this.resumeGatewayUrl = d.resume_gateway_url ? `${d.resume_gateway_url}?v=9&encoding=json` : null;
           this.log(`Connected & Authenticated to Gateway as @${this.username || 'Unknown'}!`, 'SUCCESS');
-          if (this.currentActivity) {
+          if (this.currentActivities && this.currentActivities.length > 0) {
+            this.sendActivitiesList(this.currentActivities);
+          } else if (this.currentActivity) {
             this.sendRawPresence(this.currentActivity);
           }
         } else if (t === 'RESUMED') {
           this.isConnected = true;
           this.reconnectAttempts = 0;
           this.log('Discord Gateway session RESUMED thành công! Trạng thái được duy trì liên tục.', 'SUCCESS');
-          if (this.currentActivity) {
+          if (this.currentActivities && this.currentActivities.length > 0) {
+            this.sendActivitiesList(this.currentActivities);
+          } else if (this.currentActivity) {
             this.sendRawPresence(this.currentActivity);
           }
         } else if (t === 'MESSAGE_CREATE') {
@@ -224,7 +229,9 @@ class DiscordGatewayManager {
           device: 'desktop'
         },
         presence: {
-          activities: this.currentActivity ? [this.currentActivity] : [],
+          activities: (this.currentActivities && this.currentActivities.length > 0)
+            ? this.currentActivities
+            : (this.currentActivity ? [this.currentActivity] : []),
           status: 'online',
           afk: false
         }
@@ -256,6 +263,7 @@ class DiscordGatewayManager {
 
   sendRawPresence(activityObj) {
     this.currentActivity = activityObj;
+    this.currentActivities = activityObj ? [activityObj] : null;
     if (!this.isConnected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
       return;
     }
@@ -265,6 +273,27 @@ class DiscordGatewayManager {
       d: {
         since: null,
         activities: activityObj ? [activityObj] : [],
+        status: 'online',
+        afk: false
+      }
+    };
+
+    this.ws.send(JSON.stringify(payload));
+  }
+
+  sendActivitiesList(activities = []) {
+    const clean = Array.isArray(activities) ? activities.filter(Boolean) : [];
+    this.currentActivities = clean.length > 0 ? clean : null;
+    this.currentActivity = this.currentActivities ? this.currentActivities[0] : null;
+    if (!this.isConnected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
+    const payload = {
+      op: 3,
+      d: {
+        since: null,
+        activities: this.currentActivities || [],
         status: 'online',
         afk: false
       }
@@ -373,6 +402,7 @@ class DiscordGatewayManager {
 
   clearPresence() {
     this.currentActivity = null;
+    this.currentActivities = null;
     this.gameStartTime = null;
     this.currentGameName = null;
     this.sendRawPresence(null);

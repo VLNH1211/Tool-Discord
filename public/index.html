@@ -217,7 +217,7 @@
       <div class="bg-[#242629] rounded-2xl border border-[#383a40] p-3.5 shadow-xl flex flex-col space-y-2">
         <div class="px-3 py-2 flex items-center justify-between border-b border-[#383a40] mb-1">
           <span class="text-[11px] font-black text-[#949ba4] uppercase tracking-wider">Danh Mục Tính Năng</span>
-          <span class="text-[10px] font-mono bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 px-2 py-0.5 rounded-full font-bold">7 Modules</span>
+          <span class="text-[10px] font-mono bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 px-2 py-0.5 rounded-full font-bold">8 Modules</span>
         </div>
 
         <nav class="flex flex-col space-y-1.5" id="mainSidebarNav">
@@ -313,14 +313,28 @@
             </div>
           </button>
 
-          <!-- 8. Quản Trị Hệ Thống (ADMIN ONLY) -->
+          <!-- 8. Cày Nhiệm Vụ Discord (Orbs & Quests) -->
+          <button data-tab="tab-quests" class="tab-btn w-full px-3.5 py-3 rounded-xl font-bold text-xs transition-all flex items-center justify-between text-[#949ba4] hover:text-white hover:bg-[#2e3035]/70 border border-transparent text-left cursor-pointer group">
+            <div class="flex items-center space-x-3 truncate">
+              <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500/30 to-fuchsia-500/30 text-indigo-300 flex items-center justify-center flex-shrink-0 group-hover:scale-105 transition-transform border border-indigo-500/30">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v13m0-13V6a2 2 0 112 2h-2zm0 0V5.5A2.5 2.5 0 109.5 8H12zm-7 4h14M5 12a2 2 0 110-4h14a2 2 0 110 4M5 12v7a2 2 0 002 2h10a2 2 0 002-2v-7"></path></svg>
+              </div>
+              <div class="truncate">
+                <div class="font-bold text-gray-200 text-xs truncate">8. Cày Nhiệm Vụ</div>
+                <div class="text-[10px] text-[#949ba4] font-normal truncate">Orbs, Video &amp; Game Quests</div>
+              </div>
+            </div>
+            <span id="sidebarQuestBadge" class="text-[9px] bg-fuchsia-500/20 text-fuchsia-300 px-1.5 py-0.5 rounded border border-fuchsia-500/30 font-mono font-bold flex-shrink-0">Orbs</span>
+          </button>
+
+          <!-- 9. Quản Trị Hệ Thống (ADMIN ONLY) -->
           <button id="navBtnAdminTab" data-tab="tab-admin" class="hidden tab-btn w-full px-3.5 py-3 rounded-xl font-bold text-xs transition-all flex items-center justify-between text-[#949ba4] hover:text-white hover:bg-[#2e3035]/70 border border-transparent text-left cursor-pointer group">
             <div class="flex items-center space-x-3 truncate">
               <div class="w-8 h-8 rounded-lg bg-rose-500/20 text-rose-400 flex items-center justify-center flex-shrink-0 group-hover:scale-105 transition-transform border border-rose-500/30">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
               </div>
               <div class="truncate">
-                <div class="font-bold text-rose-200 text-xs truncate">8. Quản Trị Server</div>
+                <div class="font-bold text-rose-200 text-xs truncate">9. Quản Trị Server</div>
                 <div class="text-[10px] text-[#949ba4] font-normal truncate">User Web, Mã Mời, Backup</div>
               </div>
             </div>
@@ -1562,7 +1576,151 @@
       </div>
 
       <!-- ========================================== -->
-      <!-- TAB 8: QUẢN TRỊ HỆ THỐNG (ADMIN ONLY)       -->
+      <!-- TAB 8: CÀY NHIỆM VỤ DISCORD (ORBS & QUESTS) -->
+      <!-- ========================================== -->
+      <div id="tab-quests" class="tab-content hidden p-6 space-y-6">
+        <!-- Top Header & Per-Account Config -->
+        <div class="bg-[#313338] p-5 rounded-xl border border-[#3f4147] space-y-4">
+          <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div>
+              <h2 class="text-base font-bold text-white flex items-center space-x-2">
+                <span class="text-lg">🎁</span>
+                <span>Trung Tâm Cày Nhiệm Vụ Discord (Orbs &amp; Phần Thưởng)</span>
+                <span class="bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 text-[11px] px-2.5 py-0.5 rounded-full font-semibold">Đa Tài Khoản • Safe Pacing</span>
+              </h2>
+              <p class="text-xs text-[#949ba4] mt-1">
+                Chọn bất kỳ tài khoản Discord nào trong Két để xem đúng số nhiệm vụ chưa hoàn thành của tài khoản đó, chạy 1 nhiệm vụ hoặc cày nhiều nhiệm vụ cùng lúc theo nhịp thời gian thực chống phát hiện.
+              </p>
+            </div>
+            <button id="btnRefreshQuests" class="bg-[#242629] hover:bg-[#383a40] text-indigo-300 border border-[#3f4147] text-xs px-4 py-2 rounded-xl font-bold transition-all cursor-pointer flex items-center space-x-1.5 self-start lg:self-auto">
+              <span>↻</span>
+              <span>Quét Lại Nhiệm Vụ</span>
+            </button>
+          </div>
+
+          <!-- Account Selector, Speed Profile, Concurrency -->
+          <div class="grid grid-cols-1 md:grid-cols-12 gap-3 pt-2 border-t border-[#3f4147]/70">
+            <div class="md:col-span-5">
+              <label class="block text-[11px] font-bold text-[#dbdee1] mb-1">👤 Tài khoản cần cày nhiệm vụ (Độc lập với Nick chính):</label>
+              <select id="questAccountSelect" class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#5865f2] font-semibold">
+                <option value="">-- Đang tải danh sách tài khoản --</option>
+              </select>
+            </div>
+            <div class="md:col-span-4">
+              <label class="block text-[11px] font-bold text-[#dbdee1] mb-1">🛡️ Tốc độ &amp; Chống phát hiện:</label>
+              <select id="questSpeedProfileSelect" class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#5865f2] font-semibold">
+                <option value="safe_human" selected>🛡️ Chuẩn Người Thật (Video 30s -> ~34s, Game 25-32s)</option>
+                <option value="relaxed_stealth">🐢 Siêu Cẩn Trọng (Video 30s -> ~38s, Game 32-42s)</option>
+                <option value="balanced_fast">⚡ Nhịp Nhanh 1.0x (Đúng thời gian thực, không vượt tốc)</option>
+              </select>
+            </div>
+            <div class="md:col-span-3">
+              <label class="block text-[11px] font-bold text-[#dbdee1] mb-1">⚡ Chạy song song tối đa:</label>
+              <select id="questMaxConcurrentSelect" class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#5865f2] font-semibold">
+                <option value="2">2 nhiệm vụ cùng lúc</option>
+                <option value="3" selected>3 nhiệm vụ cùng lúc (Khuyên dùng)</option>
+                <option value="5">5 nhiệm vụ cùng lúc</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Anti-detection note + Auto-Claim toggle + Active background accounts strip -->
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] bg-[#242629] px-3.5 py-2.5 rounded-xl border border-[#383a40]">
+            <div class="text-[#b5bac1]">
+              🔒 <strong class="text-emerald-300">Bảo vệ chống Discord phát hiện:</strong> Không tua giây video (mốc gửi luôn ≤ thời gian thực), gửi nhịp Desktop Electron (`PLAY_ON_DESKTOP`) kèm trạng thái Gateway thật &amp; độ trễ giãn nhịp ngẫu nhiên.
+            </div>
+            <label class="flex items-center space-x-2 cursor-pointer flex-shrink-0 text-white font-semibold">
+              <input type="checkbox" id="questAutoClaimToggle" class="w-4 h-4 accent-[#5865f2] rounded">
+              <span>Thử tự động Nhận Quà khi xong</span>
+            </label>
+          </div>
+
+          <div id="questMultiAccountActivity" class="hidden flex flex-wrap items-center gap-2 text-[11px]">
+            <!-- Active runners across other accounts rendered here -->
+          </div>
+        </div>
+
+        <!-- Per-Account Summary Stats Strip -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div class="bg-[#242629] p-4 rounded-xl border border-amber-500/30">
+            <div class="text-[11px] text-[#949ba4] font-semibold">Nhiệm vụ chưa hoàn thành</div>
+            <div id="questStatUncompleted" class="text-2xl font-black text-amber-300 font-mono mt-1">0</div>
+          </div>
+          <div class="bg-[#242629] p-4 rounded-xl border border-indigo-500/30">
+            <div class="text-[11px] text-[#949ba4] font-semibold">Đang cày trực tiếp</div>
+            <div id="questStatRunning" class="text-2xl font-black text-indigo-300 font-mono mt-1">0</div>
+          </div>
+          <div class="bg-[#242629] p-4 rounded-xl border border-emerald-500/30">
+            <div class="text-[11px] text-[#949ba4] font-semibold">Chờ nhận thưởng</div>
+            <div id="questStatClaimable" class="text-2xl font-black text-emerald-400 font-mono mt-1">0</div>
+          </div>
+          <div class="bg-[#242629] p-4 rounded-xl border border-[#383a40]">
+            <div class="text-[11px] text-[#949ba4] font-semibold">Đã xong / Tổng nhiệm vụ</div>
+            <div id="questStatTotal" class="text-2xl font-black text-gray-200 font-mono mt-1">0 / 0</div>
+          </div>
+        </div>
+
+        <!-- Live Queue / Concurrent Runner Status Banner -->
+        <div id="questQueueBanner" class="hidden bg-gradient-to-r from-[#5865f2]/20 via-indigo-900/20 to-[#242629] p-4 rounded-xl border border-[#5865f2]/50 space-y-3 shadow-lg">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <div id="questQueueCurrentTitle" class="text-sm font-bold text-white">Đang cày nhiệm vụ...</div>
+              <div id="questQueueTimeProgress" class="text-xs text-indigo-200 font-mono mt-0.5">--</div>
+            </div>
+            <span id="questQueueCountBadge" class="text-xs font-mono bg-[#5865f2]/30 text-indigo-200 border border-[#5865f2]/50 px-3 py-1 rounded-full font-bold self-start sm:self-auto">
+              0 / 0 Quests
+            </span>
+          </div>
+          <div class="w-full bg-[#1e1f22] h-2.5 rounded-full overflow-hidden border border-[#3f4147]">
+            <div id="questQueueProgressBar" class="h-full bg-gradient-to-r from-indigo-500 to-emerald-400 rounded-full transition-all duration-300" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <!-- Filter & Multi-Quest Batch Controls Bar -->
+        <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-3 bg-[#242629] p-3.5 rounded-xl border border-[#383a40]">
+          <!-- Filter Tabs -->
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <button data-qfilter="uncompleted" class="quest-filter-btn bg-amber-500/20 text-amber-300 border border-amber-500/40 px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer">
+              Chưa hoàn thành (<span id="qCountUncompleted">0</span>)
+            </button>
+            <button data-qfilter="claimable" class="quest-filter-btn bg-[#1e1f22] text-[#949ba4] border border-[#3f4147] px-3 py-1.5 rounded-lg hover:text-white transition-all cursor-pointer">
+              Chờ nhận thưởng (<span id="qCountClaimable">0</span>)
+            </button>
+            <button data-qfilter="claimed" class="quest-filter-btn bg-[#1e1f22] text-[#949ba4] border border-[#3f4147] px-3 py-1.5 rounded-lg hover:text-white transition-all cursor-pointer">
+              Đã nhận (<span id="qCountClaimed">0</span>)
+            </button>
+            <button data-qfilter="all" class="quest-filter-btn bg-[#1e1f22] text-[#949ba4] border border-[#3f4147] px-3 py-1.5 rounded-lg hover:text-white transition-all cursor-pointer">
+              Tất cả (<span id="qCountAll">0</span>)
+            </button>
+          </div>
+
+          <!-- Multi-Select & Concurrent Start/Stop Buttons -->
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <button id="btnSelectAllQuests" class="bg-[#313338] hover:bg-[#383a40] text-gray-200 border border-[#3f4147] px-3 py-2 rounded-xl font-semibold transition-all cursor-pointer">
+              ☑️ Chọn tất cả chưa xong
+            </button>
+            <button id="btnStartSelectedQuests" disabled class="bg-indigo-600/40 text-indigo-300 border border-indigo-500/30 px-3.5 py-2 rounded-xl font-bold transition-all cursor-not-allowed">
+              🚀 Cày đã chọn (<span id="questSelectedCount">0</span>)
+            </button>
+            <button id="btnAutoFarmAllQuests" class="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-xl font-bold shadow-md transition-all cursor-pointer">
+              ⚡ Cày Tất Cả Chưa Xong
+            </button>
+            <button id="btnStopQuestFarm" class="bg-[#da373c] hover:bg-[#c02e33] text-white px-3.5 py-2 rounded-xl font-bold shadow-md transition-all cursor-pointer">
+              ⏹ Dừng Tất Cả
+            </button>
+          </div>
+        </div>
+
+        <!-- Quest Cards Grid -->
+        <div id="questsGrid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          <div class="col-span-full text-center py-10 text-[#949ba4] text-xs">
+            Chọn tài khoản Discord bên trên rồi nhấn <strong class="text-white">Quét Lại Nhiệm Vụ</strong> để hiển thị toàn bộ nhiệm vụ hiện có.
+          </div>
+        </div>
+      </div>
+
+      <!-- ========================================== -->
+      <!-- TAB 9: QUẢN TRỊ HỆ THỐNG (ADMIN ONLY)       -->
       <!-- ========================================== -->
       <div id="tab-admin" class="tab-content hidden p-6 space-y-6">
         <div class="bg-[#313338] p-5 rounded-xl border border-[#3f4147] flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -1760,6 +1918,6 @@
   </div>
 
   <!-- Custom Scripts -->
-  <script src="/js/app.js?v=4.1.0"></script>
+  <script src="/js/app.js?v=4.2.0"></script>
 </body>
 </html>
