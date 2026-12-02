@@ -42,7 +42,7 @@ app.use(express.static(path.join(__dirname, 'public'), { etag: false, maxAge: 0 
 app.get('/health', (req, res) => {
   res.json({
     status: 'healthy',
-    version: '4.2.5',
+    version: '5.0.0',
     uptime: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
     storageMode: storage.mode,
@@ -1278,7 +1278,7 @@ app.post('/api/admin/restore', requireAdmin, async (req, res) => {
 // --- SERVER STARTUP ---
 
 async function start() {
-  console.log('--- KHỞI ĐỘNG DISCORD ACCOUNT MANAGER & AUTOMATION SUITE v4.2.5 PRO (MULTI-USER) ---');
+  console.log('--- KHỞI ĐỘNG DISCORD ACCOUNT MANAGER & AUTOMATION SUITE v5.0 CYBERPUNK (MULTI-USER) ---');
   await storage.init();
   await authService.bootstrapAdminFromEnv();
   await detectables.init();
@@ -1286,7 +1286,7 @@ async function start() {
 
   app.listen(PORT, () => {
     console.log(`\n================================================================`);
-    console.log(`[DISCORD SUITE v4.2.5 PRO] Multi-User Dashboard: http://localhost:${PORT}`);
+    console.log(`[DISCORD SUITE v5.0 CYBERPUNK] Multi-User Dashboard: http://localhost:${PORT}`);
     console.log(`[STORAGE ENGINE] Mode: ${storage.mode.toUpperCase()}`);
     console.log(`================================================================\n`);
   });

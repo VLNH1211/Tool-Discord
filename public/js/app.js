@@ -1,4 +1,4 @@
-// Discord Mission Control Suite v4.2.5 Pro - Multi-User Frontend Application Logic
+// Discord Mission Control Suite v5.0 Cyberpunk - Multi-User Frontend Application Logic
 
 class App {
   constructor() {
@@ -47,6 +47,7 @@ class App {
   }
 
   async init() {
+    this.initCyberFx();
     this.setupWebAuthListeners();
     this.setupEventListeners();
     this.setupSteamListeners();
@@ -56,6 +57,29 @@ class App {
     if (!authenticated) {
       await this.loadWebAuthConfig();
     }
+  }
+
+  initCyberFx() {
+    try {
+      const saved = localStorage.getItem('cyberpunkFxMode') || 'max';
+      const isLite = saved === 'lite';
+      document.body.classList.toggle('cp-fx-lite', isLite);
+      const label = document.getElementById('cyberFxLabel');
+      if (label) label.textContent = isLite ? 'FX: LITE' : 'FX: MAX';
+    } catch (_) {}
+  }
+
+  toggleCyberFx() {
+    const isLite = document.body.classList.toggle('cp-fx-lite');
+    try {
+      localStorage.setItem('cyberpunkFxMode', isLite ? 'lite' : 'max');
+    } catch (_) {}
+    const label = document.getElementById('cyberFxLabel');
+    if (label) label.textContent = isLite ? 'FX: LITE' : 'FX: MAX';
+    this.showToast(
+      isLite ? 'Đã bật chế độ HUD LITE (Giảm hiệu ứng quét, siêu mượt).' : 'Đã bật chế độ HUD MAX (Full Cyberpunk Scanlines & Glow).',
+      'info'
+    );
   }
 
   // --- WEB AUTHENTICATION GATE ---
@@ -95,9 +119,9 @@ class App {
 
       if (storageBadge) {
         if (cfg.storageMode === 'postgres') {
-          storageBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400"></span><span class="text-emerald-300">PostgreSQL Cloud Sync (Bền vững 100%)</span>`;
+          storageBadge.innerHTML = `<span class="w-2 h-2 bg-[#05ffa1]"></span><span class="text-[#05ffa1]">PostgreSQL Cloud Sync (Bền vững 100%)</span>`;
         } else {
-          storageBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-400"></span><span class="text-amber-300">Local JSON Vault (Cục bộ / Backup JSON)</span>`;
+          storageBadge.innerHTML = `<span class="w-2 h-2 bg-[#ffae00]"></span><span class="text-[#ffae00]">Local JSON Vault (Cục bộ / Backup JSON)</span>`;
         }
       }
 
@@ -137,14 +161,14 @@ class App {
     const regForm = document.getElementById('formWebRegister');
 
     if (tab === 'register') {
-      if (btnLogin) btnLogin.className = 'py-2 rounded-xl text-xs font-bold transition-all text-[#949ba4] hover:text-white cursor-pointer';
-      if (btnReg) btnReg.className = 'py-2 rounded-xl text-xs font-bold transition-all bg-[#5865f2] text-white shadow cursor-pointer';
+      if (btnLogin) btnLogin.className = 'py-2.5 text-xs font-bold uppercase tracking-wider transition-all text-[#8ea0be] hover:text-[#00f0ff] cp-chamfer-sm cursor-pointer';
+      if (btnReg) btnReg.className = 'py-2.5 text-xs font-bold uppercase tracking-wider transition-all cp-btn-yellow cp-chamfer-sm cursor-pointer';
       if (loginForm) loginForm.classList.add('hidden');
       if (regForm) regForm.classList.remove('hidden');
       setTimeout(() => document.getElementById('regUsername')?.focus(), 50);
     } else {
-      if (btnLogin) btnLogin.className = 'py-2 rounded-xl text-xs font-bold transition-all bg-[#5865f2] text-white shadow cursor-pointer';
-      if (btnReg) btnReg.className = 'py-2 rounded-xl text-xs font-bold transition-all text-[#949ba4] hover:text-white cursor-pointer';
+      if (btnLogin) btnLogin.className = 'py-2.5 text-xs font-bold uppercase tracking-wider transition-all cp-btn-yellow cp-chamfer-sm cursor-pointer';
+      if (btnReg) btnReg.className = 'py-2.5 text-xs font-bold uppercase tracking-wider transition-all text-[#8ea0be] hover:text-[#00f0ff] cp-chamfer-sm cursor-pointer';
       if (loginForm) loginForm.classList.remove('hidden');
       if (regForm) regForm.classList.add('hidden');
       setTimeout(() => document.getElementById('loginUsername')?.focus(), 50);
@@ -195,28 +219,25 @@ class App {
     const nameEl = document.getElementById('webUserDisplayName');
     const roleEl = document.getElementById('webUserRoleBadge');
     const adminNavBtn = document.getElementById('navBtnAdminTab');
+    const mobileAdminBtn = document.getElementById('mobileNavBtnAdminTab');
     const storageEl = document.getElementById('sidebarStorageModeText');
 
     if (nameEl) nameEl.textContent = this.webUser.displayName || this.webUser.username;
     if (roleEl) {
       if (this.webUser.role === 'admin') {
         roleEl.textContent = 'ADMIN';
-        roleEl.className = 'text-[9px] font-mono px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 font-bold';
+        roleEl.className = 'text-[9px] font-mono px-1.5 py-0.5 bg-[#ff2a6d]/20 text-[#ff5c8d] border border-[#ff2a6d]/45 font-bold';
       } else {
         roleEl.textContent = 'USER';
-        roleEl.className = 'text-[9px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-bold';
+        roleEl.className = 'text-[9px] font-mono px-1.5 py-0.5 bg-[#00f0ff]/15 text-[#00f0ff] border border-[#00f0ff]/40 font-bold';
       }
     }
-    if (adminNavBtn) {
-      if (this.webUser.role === 'admin') {
-        adminNavBtn.classList.remove('hidden');
-      } else {
-        adminNavBtn.classList.add('hidden');
-      }
-    }
+    const isAdmin = this.webUser.role === 'admin';
+    if (adminNavBtn) adminNavBtn.classList.toggle('hidden', !isAdmin);
+    if (mobileAdminBtn) mobileAdminBtn.classList.toggle('hidden', !isAdmin);
     if (storageEl) {
       storageEl.textContent = this.storageMode === 'postgres' ? 'PostgreSQL DB' : 'JSON Vault';
-      storageEl.className = this.storageMode === 'postgres' ? 'text-emerald-400 font-mono font-bold' : 'text-amber-300 font-mono font-bold';
+      storageEl.className = this.storageMode === 'postgres' ? 'text-[#05ffa1] font-mono font-bold' : 'text-[#fcee0a] font-mono font-bold';
     }
   }
 
@@ -273,12 +294,12 @@ class App {
           this.enterDashboard(data.webUser, data.storageMode);
           this.showToast(`Chào mừng trở lại, ${data.webUser.displayName || data.webUser.username}!`, 'success');
         } else if (alertEl) {
-          alertEl.className = 'text-xs p-3 rounded-xl border font-mono bg-rose-500/10 border-rose-500/30 text-rose-300 block';
+          alertEl.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#ff2a6d]/12 border-[#ff2a6d]/45 text-[#ff84ab] block';
           alertEl.textContent = `❌ ${data.message || 'Đăng nhập thất bại.'}`;
         }
       } catch (err) {
         if (alertEl) {
-          alertEl.className = 'text-xs p-3 rounded-xl border font-mono bg-rose-500/10 border-rose-500/30 text-rose-300 block';
+          alertEl.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#ff2a6d]/12 border-[#ff2a6d]/45 text-[#ff84ab] block';
           alertEl.textContent = `❌ Lỗi kết nối: ${err.message}`;
         }
       } finally {
@@ -302,7 +323,7 @@ class App {
       if (alertEl) alertEl.classList.add('hidden');
       if (password !== confirm) {
         if (alertEl) {
-          alertEl.className = 'text-xs p-3 rounded-xl border font-mono bg-rose-500/10 border-rose-500/30 text-rose-300 block';
+          alertEl.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#ff2a6d]/12 border-[#ff2a6d]/45 text-[#ff84ab] block';
           alertEl.textContent = '❌ Mật khẩu nhập lại không khớp!';
         }
         return;
@@ -331,12 +352,12 @@ class App {
             'success'
           );
         } else if (alertEl) {
-          alertEl.className = 'text-xs p-3 rounded-xl border font-mono bg-rose-500/10 border-rose-500/30 text-rose-300 block';
+          alertEl.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#ff2a6d]/12 border-[#ff2a6d]/45 text-[#ff84ab] block';
           alertEl.textContent = `❌ ${data.message || 'Đăng ký thất bại.'}`;
         }
       } catch (err) {
         if (alertEl) {
-          alertEl.className = 'text-xs p-3 rounded-xl border font-mono bg-rose-500/10 border-rose-500/30 text-rose-300 block';
+          alertEl.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#ff2a6d]/12 border-[#ff2a6d]/45 text-[#ff84ab] block';
           alertEl.textContent = `❌ Lỗi kết nối: ${err.message}`;
         }
       } finally {
@@ -389,12 +410,12 @@ class App {
           this.showToast('✅ Đã đổi mật khẩu Web thành công!', 'success');
           closeCp();
         } else if (alertBox) {
-          alertBox.className = 'text-xs p-3 rounded-xl border font-mono bg-rose-500/10 border-rose-500/30 text-rose-300 block';
+          alertBox.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#ff2a6d]/12 border-[#ff2a6d]/45 text-[#ff84ab] block';
           alertBox.textContent = `❌ ${data.message}`;
         }
       } catch (err) {
         if (alertBox) {
-          alertBox.className = 'text-xs p-3 rounded-xl border font-mono bg-rose-500/10 border-rose-500/30 text-rose-300 block';
+          alertBox.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#ff2a6d]/12 border-[#ff2a6d]/45 text-[#ff84ab] block';
           alertBox.textContent = `❌ Lỗi: ${err.message}`;
         }
       }
@@ -429,16 +450,17 @@ class App {
     this.eventSource = new EventSource('/api/events');
 
     this.eventSource.onopen = () => {
-      if (badge) badge.className = 'hidden sm:flex items-center space-x-2 text-xs bg-[#1e1f22] px-3 py-1.5 rounded-full border border-[#3f4147]';
+      if (badge) badge.className = 'hidden sm:flex items-center space-x-2 text-[11px] bg-[#0b0f19] px-3 py-1.5 border border-[#05ffa1]/35 cp-chamfer-sm whitespace-nowrap';
       if (badgeText) {
-        badgeText.className = 'text-emerald-400 font-mono';
+        badgeText.className = 'text-[#05ffa1] font-mono';
         badgeText.textContent = 'Đã kết nối SSE';
       }
     };
 
     this.eventSource.onerror = () => {
+      if (badge) badge.className = 'hidden sm:flex items-center space-x-2 text-[11px] bg-[#0b0f19] px-3 py-1.5 border border-[#ff2a6d]/50 cp-chamfer-sm whitespace-nowrap';
       if (badgeText) {
-        badgeText.className = 'text-rose-400 font-mono';
+        badgeText.className = 'text-[#ff5c8d] font-mono';
         badgeText.textContent = 'Mất kết nối - Đang kết nối lại...';
       }
     };
@@ -557,7 +579,7 @@ class App {
 
     if (!cleanToken) {
       if (alertBox) {
-        alertBox.className = 'text-xs p-3 rounded-xl border font-mono bg-rose-500/10 border-rose-500/30 text-rose-300 block mb-2';
+        alertBox.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#ff2a6d]/12 border-[#ff2a6d]/45 text-[#ff84ab] block mb-2';
         alertBox.textContent = 'Vui lòng dán chuỗi User Token hợp lệ.';
       } else {
         this.showToast('Vui lòng dán chuỗi User Token hợp lệ.', 'error');
@@ -594,7 +616,7 @@ class App {
         this.updateOnboardingBanner();
 
         if (alertBox) {
-          alertBox.className = 'text-xs p-3 rounded-xl border font-mono bg-emerald-500/10 border-emerald-500/30 text-emerald-300 block mb-2';
+          alertBox.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#05ffa1]/10 border-[#05ffa1]/45 text-[#05ffa1] block mb-2';
           alertBox.textContent = `✅ Đã lưu Discord @${data.profile.username} vào tài khoản web của bạn!`;
         }
         if (showToast) {
@@ -607,7 +629,7 @@ class App {
       } else {
         const errorMsg = data.message || 'Token không hợp lệ hoặc đã hết hạn (Mã 401).';
         if (alertBox) {
-          alertBox.className = 'text-xs p-3 rounded-xl border font-mono bg-rose-500/10 border-rose-500/30 text-rose-300 block mb-2';
+          alertBox.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#ff2a6d]/12 border-[#ff2a6d]/45 text-[#ff84ab] block mb-2';
           alertBox.textContent = `❌ Xác thực thất bại: ${errorMsg}`;
         } else if (showToast) {
           this.showToast(`Xác thực thất bại: ${errorMsg}`, 'error');
@@ -615,7 +637,7 @@ class App {
       }
     } catch (err) {
       if (alertBox) {
-        alertBox.className = 'text-xs p-3 rounded-xl border font-mono bg-rose-500/10 border-rose-500/30 text-rose-300 block mb-2';
+        alertBox.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#ff2a6d]/12 border-[#ff2a6d]/45 text-[#ff84ab] block mb-2';
         alertBox.textContent = `❌ Lỗi kết nối: ${err.message}`;
       }
     } finally {
@@ -640,59 +662,69 @@ class App {
     if (status === 'valid') {
       return {
         status: 'valid',
-        dotClass: 'bg-emerald-400',
-        avatarDotClass: 'bg-emerald-500 animate-pulse',
+        dotClass: 'bg-[#05ffa1]',
+        avatarDotClass: 'bg-[#05ffa1] animate-pulse',
         shortLabel: 'Còn hạn',
         emoji: '🟢',
-        badgeText: acc.isActive ? '👑 CHÍNH • CÒN HẠN' : '👤 PHỤ • CÒN HẠN',
-        badgeClass: acc.isActive ? 'bg-emerald-500 text-white font-mono' : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-mono',
-        cardBorderClass: acc.isActive ? 'border-[#5865f2] shadow-xl shadow-indigo-500/10' : 'border-[#383a40]',
-        bannerClass: acc.isActive ? 'from-indigo-600 via-indigo-500 to-purple-600' : 'from-[#2c2d31] via-[#35373d] to-[#40434a]',
-        tokenPillClass: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
+        badgeText: acc.isActive ? 'CHÍNH // ONLINE' : 'PHỤ // ONLINE',
+        badgeClass: acc.isActive
+          ? 'bg-[#fcee0a] text-[#05060b] font-mono font-bold'
+          : 'bg-[#05ffa1]/15 text-[#05ffa1] border border-[#05ffa1]/40 font-mono',
+        cardBorderClass: acc.isActive
+          ? 'border-[#fcee0a] shadow-[0_0_24px_rgba(252,238,10,0.14)]'
+          : 'border-[#00f0ff]/25',
+        bannerClass: acc.isActive
+          ? 'from-[#162742] via-[#10203a] to-[#1a1807]'
+          : 'from-[#0d1322] via-[#11192d] to-[#0b0f19]',
+        tokenPillClass: 'text-[#05ffa1] bg-[#05ffa1]/10 border-[#05ffa1]/30',
         tokenTag: '(Còn hạn)'
       };
     }
     if (status === 'expired') {
       return {
         status: 'expired',
-        dotClass: 'bg-rose-500 animate-pulse',
-        avatarDotClass: 'bg-rose-500 animate-pulse',
+        dotClass: 'bg-[#ff2a6d] animate-pulse',
+        avatarDotClass: 'bg-[#ff2a6d] animate-pulse',
         shortLabel: 'Hết hạn (401)',
         emoji: '🔴',
-        badgeText: '🔴 TOKEN HẾT HẠN (401)',
-        badgeClass: 'bg-rose-600 text-white font-mono',
-        cardBorderClass: 'border-rose-500/80 shadow-xl shadow-rose-500/10',
-        bannerClass: 'from-rose-700/80 via-rose-600/70 to-red-700/80',
-        tokenPillClass: 'text-rose-300 bg-rose-500/15 border-rose-500/40',
+        badgeText: 'TOKEN HẾT HẠN (401)',
+        badgeClass: 'bg-[#ff2a6d] text-white font-mono font-bold',
+        cardBorderClass: 'border-[#ff2a6d]/80 shadow-[0_0_24px_rgba(255,42,109,0.16)]',
+        bannerClass: 'from-[#3d0a1a] via-[#2b0915] to-[#12060d]',
+        tokenPillClass: 'text-[#ff84ab] bg-[#ff2a6d]/15 border-[#ff2a6d]/45',
         tokenTag: '(Hết hạn)'
       };
     }
     if (status === 'error') {
       return {
         status: 'error',
-        dotClass: 'bg-amber-400',
-        avatarDotClass: 'bg-amber-400',
+        dotClass: 'bg-[#ffae00]',
+        avatarDotClass: 'bg-[#ffae00]',
         shortLabel: 'Lỗi kiểm tra',
         emoji: '🟡',
-        badgeText: '🟡 LỖI KIỂM TRA',
-        badgeClass: 'bg-amber-500/90 text-black font-mono',
-        cardBorderClass: 'border-amber-500/60',
-        bannerClass: 'from-amber-700/60 via-[#35373d] to-[#40434a]',
-        tokenPillClass: 'text-amber-300 bg-amber-500/10 border-amber-500/30',
+        badgeText: 'LỖI KIỂM TRA',
+        badgeClass: 'bg-[#ffae00] text-[#05060b] font-mono font-bold',
+        cardBorderClass: 'border-[#ffae00]/60',
+        bannerClass: 'from-[#2e2007] via-[#1c160b] to-[#101726]',
+        tokenPillClass: 'text-[#ffae00] bg-[#ffae00]/10 border-[#ffae00]/35',
         tokenTag: '(Lỗi kiểm tra)'
       };
     }
     return {
       status: 'unknown',
-      dotClass: 'bg-amber-400',
-      avatarDotClass: acc?.isActive ? 'bg-amber-400' : 'bg-gray-500',
+      dotClass: 'bg-[#ffae00]',
+      avatarDotClass: acc?.isActive ? 'bg-[#ffae00]' : 'bg-[#8ea0be]',
       shortLabel: 'Chưa kiểm tra',
       emoji: '🟡',
-      badgeText: acc?.isActive ? '👑 CHÍNH • CHƯA CHECK' : '👤 PHỤ • CHƯA CHECK',
-      badgeClass: 'bg-black/50 text-amber-200 border border-amber-400/30 font-mono',
-      cardBorderClass: acc?.isActive ? 'border-[#5865f2] shadow-xl shadow-indigo-500/10' : 'border-[#383a40]',
-      bannerClass: acc?.isActive ? 'from-indigo-600 via-indigo-500 to-purple-600' : 'from-[#2c2d31] via-[#35373d] to-[#40434a]',
-      tokenPillClass: 'text-amber-300 bg-amber-500/10 border-amber-500/20',
+      badgeText: acc?.isActive ? 'CHÍNH // CHƯA CHECK' : 'PHỤ // CHƯA CHECK',
+      badgeClass: 'bg-[#070a12]/80 text-[#fcee0a] border border-[#fcee0a]/35 font-mono',
+      cardBorderClass: acc?.isActive
+        ? 'border-[#fcee0a] shadow-[0_0_24px_rgba(252,238,10,0.14)]'
+        : 'border-[#00f0ff]/25',
+      bannerClass: acc?.isActive
+        ? 'from-[#162742] via-[#10203a] to-[#1a1807]'
+        : 'from-[#0d1322] via-[#11192d] to-[#0b0f19]',
+      tokenPillClass: 'text-[#ffae00] bg-[#ffae00]/10 border-[#ffae00]/30',
       tokenTag: '(Chưa check)'
     };
   }
@@ -792,13 +824,13 @@ class App {
           ? `https://cdn.discordapp.com/avatars/${activeAcc.userId}/${activeAcc.avatar}.png?size=64`
           : 'https://cdn.discordapp.com/embed/avatars/0.png';
         area.innerHTML = `
-          <button id="btnExpiredRelogin" class="flex items-center space-x-2 bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/60 text-rose-200 px-3 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer" title="Token đã hết hạn hoặc bị đổi mật khẩu — Bấm để dán lại Token mới">
-            <img src="${avatarUrl}" class="w-6 h-6 rounded-full border border-rose-400/70 object-cover opacity-75">
+          <button id="btnExpiredRelogin" class="flex items-center space-x-2 bg-[#ff2a6d]/15 hover:bg-[#ff2a6d]/25 border border-[#ff2a6d]/70 text-[#ffd1df] px-3 py-1 cp-chamfer-sm text-xs font-bold transition-all cursor-pointer" title="Token đã hết hạn hoặc bị đổi mật khẩu — Bấm để dán lại Token mới">
+            <img src="${avatarUrl}" class="w-6 h-6 border border-[#ff2a6d]/80 object-cover opacity-75">
             <div class="flex flex-col text-left leading-tight">
               <span class="max-w-[110px] truncate text-white">@${this.escapeHtml(activeAcc.username)}</span>
-              <span class="text-[10px] text-rose-300 font-mono flex items-center space-x-1">
-                <span class="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse inline-block"></span>
-                <span>Hết hạn • Dán lại</span>
+              <span class="text-[10px] text-[#ff84ab] font-mono flex items-center space-x-1">
+                <span class="w-1.5 h-1.5 bg-[#ff2a6d] animate-pulse inline-block"></span>
+                <span>401 • Dán lại</span>
               </span>
             </div>
           </button>`;
@@ -809,8 +841,8 @@ class App {
       }
 
       area.innerHTML = `
-        <button id="btnLoginModal" onclick="window.discordApp?.openTokenModal()" class="flex items-center space-x-2 bg-[#5865f2] hover:bg-[#4752c4] text-white px-4 py-2 rounded-lg font-bold text-xs sm:text-sm transition-all shadow-md hover:shadow-indigo-500/25 cursor-pointer">
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"></path></svg>
+        <button id="btnLoginModal" onclick="window.discordApp?.openTokenModal()" class="flex items-center space-x-2 cp-btn-yellow cp-chamfer-sm px-4 py-2 text-xs sm:text-sm cursor-pointer">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/></svg>
           <span>+ Dán Discord Token</span>
         </button>`;
       return;
@@ -824,19 +856,19 @@ class App {
     const isExpired = activeAcc?.tokenStatus === 'expired';
 
     area.innerHTML = `
-      <div class="flex items-center space-x-2.5 bg-[#1e1f22] pl-2 pr-2.5 py-1 rounded-xl border ${isExpired ? 'border-rose-500/70' : 'border-[#383a40]'}">
-        <img src="${avatarUrl}" alt="Avatar" class="w-7 h-7 rounded-full border ${isExpired ? 'border-rose-500/70' : 'border-emerald-500/60'} object-cover">
+      <div class="flex items-center space-x-2.5 bg-[#070a12] pl-2 pr-2.5 py-1 cp-chamfer-sm border ${isExpired ? 'border-[#ff2a6d]/80' : 'border-[#00f0ff]/35'}">
+        <img src="${avatarUrl}" alt="Avatar" class="w-7 h-7 border ${isExpired ? 'border-[#ff2a6d]/80' : 'border-[#05ffa1]/70'} object-cover">
         <div class="flex flex-col leading-tight">
           <div class="flex items-center space-x-1">
-            <span class="text-xs font-bold text-white max-w-[100px] truncate">${this.escapeHtml(displayName)}</span>
-            <span class="text-[10px] text-[#949ba4] font-mono">@${this.escapeHtml(profile.username)}</span>
+            <span class="text-xs font-bold text-[#f8fbff] max-w-[100px] truncate">${this.escapeHtml(displayName)}</span>
+            <span class="text-[10px] text-[#00f0ff] font-mono">@${this.escapeHtml(profile.username)}</span>
           </div>
-          <span class="text-[10px] ${isExpired ? 'text-rose-400' : 'text-emerald-400'} font-mono flex items-center space-x-1">
-            <span class="w-1.5 h-1.5 rounded-full ${isExpired ? 'bg-rose-500 animate-pulse' : 'bg-emerald-400'} inline-block"></span>
+          <span class="text-[10px] ${isExpired ? 'text-[#ff5c8d]' : 'text-[#05ffa1]'} font-mono flex items-center space-x-1">
+            <span class="w-1.5 h-1.5 ${isExpired ? 'bg-[#ff2a6d] animate-pulse' : 'bg-[#05ffa1]'} inline-block"></span>
             <span>${isExpired ? 'Token Hết Hạn (401)' : 'Token Còn Hạn'}</span>
           </span>
         </div>
-        <button id="btnLogout" title="Ngắt kết nối Discord hiện tại" class="ml-1 text-[#949ba4] hover:text-amber-400 p-1 rounded transition-colors cursor-pointer">
+        <button id="btnLogout" title="Ngắt kết nối Discord hiện tại" aria-label="Ngắt kết nối Discord" class="ml-1 text-[#8ea0be] hover:text-[#fcee0a] p-1 transition-colors cursor-pointer">
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
         </button>
       </div>`;
@@ -956,7 +988,7 @@ class App {
 
     if (!this.accounts || this.accounts.length === 0) {
       nav.innerHTML = `
-        <span class="text-[11px] text-[#949ba4] px-2 py-0.5 font-mono">0 tài khoản</span>
+        <span class="text-[11px] text-[#8ea0be] px-2 py-0.5 font-mono">0 tài khoản</span>
       `;
       return;
     }
@@ -970,20 +1002,20 @@ class App {
             : 'https://cdn.discordapp.com/embed/avatars/0.png';
           const btnStyle = acc.isActive
             ? (meta.status === 'expired'
-              ? 'bg-rose-500/20 text-rose-200 border border-rose-500/80 shadow-sm'
-              : 'bg-[#5865f2] text-white shadow-sm ring-1 ring-indigo-300/40')
+              ? 'bg-[#ff2a6d]/20 text-[#ffd1df] border border-[#ff2a6d]/80'
+              : 'cp-btn-yellow cp-chamfer-sm')
             : (meta.status === 'expired'
-              ? 'bg-[#2b2d31] hover:bg-[#383a40] text-rose-300 border border-rose-500/50'
-              : 'bg-[#2b2d31] hover:bg-[#383a40] text-[#949ba4] hover:text-white');
+              ? 'bg-[#101726] hover:bg-[#161f33] text-[#ff84ab] border border-[#ff2a6d]/50'
+              : 'bg-[#101726] hover:bg-[#161f33] text-[#8ea0be] hover:text-[#00f0ff] border border-[#00f0ff]/20');
           return `
-            <button class="nav-account-btn flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${btnStyle}" data-id="${acc.id}" title="@${this.escapeHtml(acc.username)} — ${meta.shortLabel}">
-              <img src="${avatarUrl}" class="w-4 h-4 rounded-full object-cover ${meta.status === 'expired' ? 'opacity-65 grayscale' : ''}">
-              <span class="max-w-[70px] truncate">${this.escapeHtml(acc.username)}</span>
-              <span class="w-2 h-2 rounded-full ${meta.dotClass}" title="${meta.shortLabel}"></span>
+            <button class="nav-account-btn flex items-center space-x-1.5 px-2.5 py-1 text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${btnStyle}" data-id="${acc.id}" title="@${this.escapeHtml(acc.username)} — ${meta.shortLabel}">
+              <img src="${avatarUrl}" class="w-4 h-4 object-cover ${meta.status === 'expired' ? 'opacity-65 grayscale' : ''}">
+              <span class="max-w-[72px] truncate">${this.escapeHtml(acc.username)}</span>
+              <span class="w-2 h-2 ${meta.dotClass}" title="${meta.shortLabel}"></span>
             </button>
           `;
         }).join('')}
-        <button onclick="window.discordApp?.openTokenModal()" class="text-xs px-2 py-1 text-[#949ba4] hover:text-white hover:bg-[#2b2d31] rounded-lg transition-all" title="Thêm tài khoản khác">+</button>
+        <button onclick="window.discordApp?.openTokenModal()" class="text-xs px-2 py-1 text-[#00f0ff] hover:text-[#fcee0a] hover:bg-[#161f33] transition-all cursor-pointer font-mono font-bold" title="Thêm tài khoản khác">+</button>
       </div>
     `;
 
@@ -1001,13 +1033,13 @@ class App {
 
     if (!this.accounts || this.accounts.length === 0) {
       container.innerHTML = `
-        <div class="col-span-full bg-[#242629] p-8 rounded-2xl border border-dashed border-[#3f4147] text-center space-y-3">
-          <div class="w-12 h-12 mx-auto rounded-full bg-[#1e1f22] flex items-center justify-center text-[#949ba4]">
-            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>
+        <div class="col-span-full cp-card p-8 border-dashed border-[#00f0ff]/35 text-center space-y-3">
+          <div class="w-12 h-12 mx-auto bg-[#070a12] border border-[#00f0ff]/30 flex items-center justify-center text-[#00f0ff] cp-chamfer-sm">
+            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/></svg>
           </div>
-          <h4 class="text-sm font-bold text-white">Chưa có tài khoản nào được kết nối</h4>
-          <p class="text-xs text-[#949ba4] max-w-sm mx-auto">Thêm tài khoản chính và tài khoản phụ để bắt đầu điều khiển và cày 5.000 giờ tự động.</p>
-          <button onclick="window.discordApp?.openTokenModal()" class="bg-[#5865f2] hover:bg-[#4752c4] text-white text-xs px-4 py-2 rounded-xl font-bold shadow-md transition-all">
+          <h4 class="text-sm font-bold text-[#f8fbff]">Chưa có tài khoản nào được kết nối</h4>
+          <p class="text-xs text-[#8ea0be] max-w-sm mx-auto">Thêm tài khoản chính và tài khoản phụ để bắt đầu điều khiển và cày 5.000 giờ tự động.</p>
+          <button onclick="window.discordApp?.openTokenModal()" class="cp-btn-yellow cp-chamfer-sm text-xs px-4 py-2 uppercase tracking-wider cursor-pointer">
             + Thêm Tài Khoản Đầu Tiên
           </button>
         </div>
@@ -1031,9 +1063,9 @@ class App {
       let tokenBoxHtml = '';
       if (meta.status === 'valid') {
         tokenBoxHtml = `
-          <div class="bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 px-3 py-1.5 rounded-xl flex items-center justify-between text-xs font-medium">
+          <div class="bg-[#05ffa1]/10 text-[#05ffa1] border border-[#05ffa1]/30 px-3 py-1.5 flex items-center justify-between text-xs font-medium">
             <span class="flex items-center space-x-1.5">
-              <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+              <span class="w-2 h-2 bg-[#05ffa1]"></span>
               <span>Token còn hạn (${isVerified ? 'Email đã xác thực' : 'Chưa verify Gmail'})</span>
             </span>
             ${checkedTime ? `<span class="text-[10px] font-mono opacity-80">${checkedTime}</span>` : ''}
@@ -1041,19 +1073,19 @@ class App {
         `;
       } else if (meta.status === 'expired') {
         tokenBoxHtml = `
-          <div class="bg-rose-500/15 text-rose-300 border border-rose-500/50 px-3 py-2 rounded-xl space-y-1 text-xs">
+          <div class="bg-[#ff2a6d]/15 text-[#ffd1df] border border-[#ff2a6d]/55 px-3 py-2 space-y-1 text-xs">
             <div class="font-bold flex items-center justify-between">
-              <span class="flex items-center space-x-1.5"><span class="w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span><span>Token đã hết hạn / đổi mật khẩu</span></span>
+              <span class="flex items-center space-x-1.5"><span class="w-2 h-2 bg-[#ff2a6d] animate-pulse"></span><span>Token đã hết hạn / đổi mật khẩu</span></span>
               ${checkedTime ? `<span class="text-[10px] font-mono opacity-80">${checkedTime}</span>` : ''}
             </div>
-            <div class="text-[11px] text-rose-200/80">${this.escapeHtml(acc.tokenError || 'Discord trả về 401 Unauthorized. Hãy lấy Token mới dán lại.')}</div>
+            <div class="text-[11px] text-[#ffb8ce]">${this.escapeHtml(acc.tokenError || 'Discord trả về 401 Unauthorized. Hãy lấy Token mới dán lại.')}</div>
           </div>
         `;
       } else {
         tokenBoxHtml = `
-          <div class="bg-amber-500/10 text-amber-300 border border-amber-500/30 px-3 py-1.5 rounded-xl flex items-center justify-between text-xs">
+          <div class="bg-[#ffae00]/10 text-[#ffae00] border border-[#ffae00]/35 px-3 py-1.5 flex items-center justify-between text-xs">
             <span class="flex items-center space-x-1.5">
-              <span class="w-2 h-2 rounded-full bg-amber-400"></span>
+              <span class="w-2 h-2 bg-[#ffae00]"></span>
               <span>${meta.status === 'error' ? this.escapeHtml(acc.tokenError || 'Lỗi kiểm tra') : 'Chưa kiểm tra hạn Token'}</span>
             </span>
             <button class="btn-card-verify text-[10px] font-mono underline hover:text-white cursor-pointer" data-id="${acc.id}">Kiểm tra</button>
@@ -1064,92 +1096,87 @@ class App {
       let primaryActionHtml = '';
       if (meta.status === 'expired') {
         primaryActionHtml = `
-          <button class="btn-card-relogin w-full bg-rose-600 hover:bg-rose-500 text-white py-2.5 rounded-xl text-xs font-bold transition-all shadow-md flex items-center justify-center space-x-1.5 cursor-pointer" data-id="${acc.id}">
+          <button class="btn-card-relogin w-full cp-btn-crimson cp-chamfer-sm py-2.5 text-xs flex items-center justify-center space-x-1.5 cursor-pointer" data-id="${acc.id}">
             <span>🔑 Dán lại Token mới cho @${this.escapeHtml(acc.username)}</span>
           </button>
         `;
       } else if (!acc.isActive) {
         primaryActionHtml = `
-          <button class="btn-card-switch w-full bg-[#5865f2] hover:bg-[#4752c4] text-white py-2.5 rounded-xl text-xs font-bold transition-all shadow-md flex items-center justify-center space-x-1.5 cursor-pointer" data-id="${acc.id}">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
+          <button class="btn-card-switch w-full cp-btn-yellow cp-chamfer-sm py-2.5 text-xs uppercase flex items-center justify-center space-x-1.5 cursor-pointer" data-id="${acc.id}">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
             <span>Kích hoạt làm Tài khoản chính</span>
           </button>
         `;
       } else {
         primaryActionHtml = `
-          <div class="w-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 py-2 rounded-xl text-xs font-bold text-center font-mono flex items-center justify-center space-x-1.5">
-            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            <span>✓ ĐANG ĐIỀU KHIỂN CHÍNH</span>
+          <div class="w-full bg-[#05ffa1]/12 border border-[#05ffa1]/45 text-[#05ffa1] py-2 text-xs font-bold text-center font-mono flex items-center justify-center space-x-1.5">
+            <span class="w-2 h-2 bg-[#05ffa1] animate-pulse"></span>
+            <span>ĐANG ĐIỀU KHIỂN CHÍNH</span>
           </div>
         `;
       }
 
       return `
-        <div class="bg-[#242629] rounded-2xl border ${meta.cardBorderClass} overflow-hidden flex flex-col justify-between transition-all hover:border-[#5865f2]/60">
+        <div class="cp-card ${acc.isActive ? 'cp-reticle' : ''} ${meta.cardBorderClass} overflow-hidden flex flex-col justify-between transition-all hover:border-[#00f0ff]/65">
           <!-- Banner Header -->
-          <div class="h-20 bg-gradient-to-r ${meta.bannerClass} px-4 py-3 flex items-start justify-between relative">
-            <span class="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full shadow-sm flex items-center space-x-1 ${meta.badgeClass}">
+          <div class="h-20 bg-gradient-to-r ${meta.bannerClass} px-4 py-3 flex items-start justify-between relative border-b border-[#00f0ff]/20">
+            <span class="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 flex items-center space-x-1 ${meta.badgeClass} cp-chamfer-sm">
               <span>${meta.badgeText}</span>
             </span>
             <div class="flex items-center space-x-1.5">
-              <button class="btn-card-verify bg-black/40 hover:bg-indigo-600/80 text-gray-200 hover:text-white px-2 py-1.5 rounded-lg text-[10px] font-mono transition-colors cursor-pointer" data-id="${acc.id}" title="Kiểm tra xem Token này còn hạn hay đã hết hạn">
-                🔍 Check
+              <button class="btn-card-verify bg-[#070a12]/80 hover:bg-[#00f0ff]/25 text-[#e4ecfa] hover:text-[#00f0ff] border border-[#00f0ff]/30 px-2 py-1 text-[10px] font-mono transition-colors cursor-pointer" data-id="${acc.id}" title="Kiểm tra hạn Token">
+                Check
               </button>
-              <button class="btn-del-account bg-black/40 hover:bg-rose-600/80 text-gray-300 hover:text-white p-1.5 rounded-lg transition-colors cursor-pointer" data-id="${acc.id}" title="Xóa tài khoản khỏi danh sách">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
+              <button class="btn-del-account bg-[#070a12]/80 hover:bg-[#ff2a6d]/80 text-[#8ea0be] hover:text-white border border-[#ff2a6d]/30 p-1.5 transition-colors cursor-pointer" data-id="${acc.id}" title="Xóa tài khoản khỏi danh sách">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
               </button>
             </div>
           </div>
 
           <!-- Profile Body -->
           <div class="px-5 pb-5 pt-0 space-y-4">
-            <!-- Avatar & ID Badge Row -->
-            <div class="flex items-end justify-between -mt-9">
+            <div class="flex items-end justify-between -mt-8">
               <div class="relative">
-                <img src="${avatarUrl}" class="w-16 h-16 rounded-2xl border-4 border-[#242629] object-cover shadow-xl bg-[#1e1f22] ${meta.status === 'expired' ? 'opacity-70 grayscale' : ''}">
-                <span class="absolute bottom-1 right-1 w-3.5 h-3.5 rounded-full border-2 border-[#242629] ${meta.avatarDotClass}" title="${meta.shortLabel}"></span>
+                <img src="${avatarUrl}" class="w-16 h-16 border-2 border-[#00f0ff]/60 object-cover shadow-xl bg-[#070a12] cp-chamfer-sm ${meta.status === 'expired' ? 'opacity-70 grayscale' : ''}">
+                <span class="absolute bottom-1 right-1 w-3.5 h-3.5 border-2 border-[#0b0f19] ${meta.avatarDotClass}" title="${meta.shortLabel}"></span>
               </div>
-              <div class="bg-[#1e1f22] border border-[#3f4147] px-3 py-1.5 rounded-xl text-right shadow-sm mb-0.5">
-                <span class="text-[9px] text-[#949ba4] font-mono block uppercase tracking-wider">Discord ID</span>
-                <span class="text-xs font-mono text-white font-bold tracking-tight">${acc.userId || 'N/A'}</span>
+              <div class="bg-[#070a12] border border-[#00f0ff]/25 px-3 py-1.5 text-right mb-0.5">
+                <span class="text-[9px] text-[#00f0ff] font-mono block uppercase tracking-wider">Discord ID</span>
+                <span class="text-xs font-mono text-[#f8fbff] font-bold tracking-tight cp-tabular">${acc.userId || 'N/A'}</span>
               </div>
             </div>
 
-            <!-- Identity info -->
             <div>
-              <h3 class="text-lg font-black text-white truncate">${this.escapeHtml(acc.global_name || acc.username)}</h3>
-              <div class="text-xs text-indigo-400 font-mono font-bold">@${this.escapeHtml(acc.username)}</div>
+              <h3 class="text-lg font-bold text-[#f8fbff] truncate">${this.escapeHtml(acc.global_name || acc.username)}</h3>
+              <div class="text-xs text-[#00f0ff] font-mono font-bold">@${this.escapeHtml(acc.username)}</div>
             </div>
 
-            <!-- Email, Token Status & Phone Block -->
-            <div class="space-y-2 text-xs pt-2 border-t border-[#383a40]">
+            <div class="space-y-2 text-xs pt-2 border-t border-[#00f0ff]/15">
               <div class="flex items-center justify-between">
-                <span class="text-[#949ba4]">Hộp thư Email:</span>
-                <span class="font-mono text-white text-xs truncate max-w-[210px]" title="${this.escapeHtml(emailDisplay)}">${this.escapeHtml(emailDisplay)}</span>
+                <span class="text-[#8ea0be]">Hộp thư Email:</span>
+                <span class="font-mono text-[#f8fbff] text-xs truncate max-w-[210px]" title="${this.escapeHtml(emailDisplay)}">${this.escapeHtml(emailDisplay)}</span>
               </div>
 
               <div>${tokenBoxHtml}</div>
 
               <div class="flex items-center justify-between text-xs pt-0.5">
-                <span class="text-[#949ba4]">Số điện thoại:</span>
-                <span class="font-mono text-gray-300">${this.escapeHtml(phoneDisplay)}</span>
+                <span class="text-[#8ea0be]">Số điện thoại:</span>
+                <span class="font-mono text-[#e4ecfa]">${this.escapeHtml(phoneDisplay)}</span>
               </div>
               <div class="flex items-center justify-between text-xs pt-0.5">
-                <span class="text-[#949ba4]">Token đã lưu:</span>
-                <span class="font-mono text-[11px] px-2 py-0.5 rounded border ${meta.tokenPillClass}">${this.escapeHtml(acc.tokenPreview || 'Đã mã hóa')} ${meta.tokenTag}</span>
+                <span class="text-[#8ea0be]">Token đã lưu:</span>
+                <span class="font-mono text-[11px] px-2 py-0.5 border ${meta.tokenPillClass}">${this.escapeHtml(acc.tokenPreview || 'Đã mã hóa')} ${meta.tokenTag}</span>
               </div>
             </div>
 
-            <!-- Card Actions -->
-            <div class="pt-3 border-t border-[#383a40] space-y-2">
+            <div class="pt-3 border-t border-[#00f0ff]/15 space-y-2">
               ${primaryActionHtml}
-              
               <div class="grid grid-cols-2 gap-2 text-xs">
-                <button class="btn-card-farm bg-[#1e1f22] hover:bg-[#383a40] text-indigo-300 hover:text-white py-2 px-2.5 rounded-xl border border-[#3f4147] transition-all font-semibold flex items-center justify-center space-x-1 cursor-pointer" data-id="${acc.id}">
+                <button class="btn-card-farm bg-[#070a12] hover:bg-[#00f0ff]/15 text-[#00f0ff] py-2 px-2.5 border border-[#00f0ff]/30 transition-all font-semibold flex items-center justify-center space-x-1 cursor-pointer" data-id="${acc.id}">
                   <span>⏳ Cày 5000h</span>
                 </button>
-                <button class="btn-card-viewer bg-[#1e1f22] hover:bg-[#383a40] text-emerald-300 hover:text-white py-2 px-2.5 rounded-xl border border-[#3f4147] transition-all font-semibold flex items-center justify-center space-x-1 cursor-pointer" data-id="${acc.id}">
-                  <span>📺 Khán giả Stream</span>
+                <button class="btn-card-viewer bg-[#070a12] hover:bg-[#05ffa1]/15 text-[#05ffa1] py-2 px-2.5 border border-[#05ffa1]/30 transition-all font-semibold flex items-center justify-center space-x-1 cursor-pointer" data-id="${acc.id}">
+                  <span>📺 Khán giả</span>
                 </button>
               </div>
             </div>
@@ -1371,7 +1398,7 @@ class App {
   async loadFriends() {
     if (!this.hasActiveDiscord()) return;
     const tbody = document.getElementById('friendsTableBody');
-    tbody.innerHTML = `<tr><td colspan="4" class="p-6 text-center text-[#949ba4]"><div class="inline-block animate-spin h-5 w-5 border-b-2 border-indigo-400"></div> Đang quét danh sách bạn bè...</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="4" class="p-6 text-center text-[#00f0ff] font-mono"><div class="inline-block animate-spin h-5 w-5 border-b-2 border-[#00f0ff] mr-2"></div>Đang quét danh sách bạn bè...</td></tr>`;
 
     try {
       const res = await fetch('/api/friends');
@@ -1379,7 +1406,7 @@ class App {
       this.friendsList = data.data || [];
       this.renderFriendsTable();
     } catch (e) {
-      tbody.innerHTML = `<tr><td colspan="4" class="p-6 text-center text-rose-400">Lỗi: ${e.message}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="4" class="p-6 text-center text-[#ff5c8d] font-mono">Lỗi: ${e.message}</td></tr>`;
     }
   }
 
@@ -1388,15 +1415,15 @@ class App {
     const filtered = this.friendsList.filter(f => String(f.type) === String(this.currentFriendFilter));
 
     if (filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="4" class="p-6 text-center text-[#949ba4]">Không có mục nào trong danh mục này.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="4" class="p-6 text-center text-[#8ea0be]">Không có mục nào trong danh mục này.</td></tr>`;
       return;
     }
 
     const typeNames = {
-      '1': '<span class="text-emerald-400 font-bold">Bạn Bè</span>',
-      '2': '<span class="text-rose-400 font-bold">Đã Chặn</span>',
-      '3': '<span class="text-amber-400 font-bold">Lời Mời Đến</span>',
-      '4': '<span class="text-blue-400 font-bold">Lời Mời Đã Gửi</span>'
+      '1': '<span class="text-[#05ffa1] font-bold">Bạn Bè</span>',
+      '2': '<span class="text-[#ff5c8d] font-bold">Đã Chặn</span>',
+      '3': '<span class="text-[#fcee0a] font-bold">Lời Mời Đến</span>',
+      '4': '<span class="text-[#00f0ff] font-bold">Lời Mời Đã Gửi</span>'
     };
 
     tbody.innerHTML = filtered.map(f => {
@@ -1406,16 +1433,16 @@ class App {
         : 'https://cdn.discordapp.com/embed/avatars/0.png';
 
       return `
-        <tr class="hover:bg-white/[0.02]">
-          <td class="p-3"><input type="checkbox" class="friend-checkbox" value="${u.id}"></td>
+        <tr class="hover:bg-[#00f0ff]/[0.04] transition-colors">
+          <td class="p-3"><input type="checkbox" class="friend-checkbox accent-[#fcee0a]" value="${u.id}"></td>
           <td class="p-3 flex items-center space-x-2.5">
-            <img src="${avatarUrl}" class="w-6 h-6 rounded-full object-cover">
+            <img src="${avatarUrl}" class="w-6 h-6 border border-[#00f0ff]/35 object-cover">
             <div>
-              <span class="font-bold text-white">${this.escapeHtml(u.global_name || u.username)}</span>
-              <span class="text-[#949ba4] text-[10px] block">@${this.escapeHtml(u.username)}</span>
+              <span class="font-bold text-[#f8fbff]">${this.escapeHtml(u.global_name || u.username)}</span>
+              <span class="text-[#8ea0be] text-[10px] font-mono block">@${this.escapeHtml(u.username)}</span>
             </div>
           </td>
-          <td class="p-3 font-mono text-[#949ba4]">${u.id}</td>
+          <td class="p-3 font-mono text-[#8ea0be]">${u.id}</td>
           <td class="p-3 font-mono text-[11px]">${typeNames[String(f.type)] || f.type}</td>
         </tr>
       `;
@@ -1446,7 +1473,7 @@ class App {
   async loadServers() {
     if (!this.hasActiveDiscord()) return;
     const tbody = document.getElementById('serversTableBody');
-    tbody.innerHTML = `<tr><td colspan="4" class="p-6 text-center text-[#949ba4]"><div class="inline-block animate-spin h-5 w-5 border-b-2 border-indigo-400"></div> Đang quét các Server đã tham gia...</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="4" class="p-6 text-center text-[#00f0ff] font-mono"><div class="inline-block animate-spin h-5 w-5 border-b-2 border-[#00f0ff] mr-2"></div>Đang quét các Server đã tham gia...</td></tr>`;
 
     try {
       const res = await fetch('/api/servers');
@@ -1454,14 +1481,14 @@ class App {
       this.serversList = data.data || [];
       this.renderServersTable();
     } catch (e) {
-      tbody.innerHTML = `<tr><td colspan="4" class="p-6 text-center text-rose-400">Lỗi: ${e.message}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="4" class="p-6 text-center text-[#ff5c8d] font-mono">Lỗi: ${e.message}</td></tr>`;
     }
   }
 
   renderServersTable() {
     const tbody = document.getElementById('serversTableBody');
     if (!this.serversList || this.serversList.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="4" class="p-6 text-center text-[#949ba4]">Không tìm thấy Server nào.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="4" class="p-6 text-center text-[#8ea0be]">Không tìm thấy Server nào.</td></tr>`;
       return;
     }
 
@@ -1471,14 +1498,14 @@ class App {
         : 'https://cdn.discordapp.com/embed/avatars/0.png';
 
       return `
-        <tr class="hover:bg-white/[0.02]">
-          <td class="p-3"><input type="checkbox" class="server-checkbox" value="${s.id}"></td>
+        <tr class="hover:bg-[#00f0ff]/[0.04] transition-colors">
+          <td class="p-3"><input type="checkbox" class="server-checkbox accent-[#fcee0a]" value="${s.id}"></td>
           <td class="p-3 flex items-center space-x-2.5">
-            <img src="${iconUrl}" class="w-6 h-6 rounded-lg object-cover">
-            <span class="font-bold text-white">${this.escapeHtml(s.name)}</span>
+            <img src="${iconUrl}" class="w-6 h-6 border border-[#00f0ff]/35 object-cover">
+            <span class="font-bold text-[#f8fbff]">${this.escapeHtml(s.name)}</span>
           </td>
-          <td class="p-3 font-mono text-[#949ba4]">${s.id}</td>
-          <td class="p-3 font-mono text-[11px]">${s.owner ? '<span class="text-amber-400 font-bold">Owner 👑</span>' : '<span class="text-gray-400">Thành viên</span>'}</td>
+          <td class="p-3 font-mono text-[#8ea0be]">${s.id}</td>
+          <td class="p-3 font-mono text-[11px]">${s.owner ? '<span class="text-[#fcee0a] font-bold">OWNER</span>' : '<span class="text-[#8ea0be]">Thành viên</span>'}</td>
         </tr>
       `;
     }).join('');
@@ -1508,28 +1535,28 @@ class App {
   async loadSessions() {
     const container = document.getElementById('activeSessionsList');
     if (!this.hasActiveDiscord()) {
-      container.innerHTML = `<div class="col-span-full text-center py-6 text-xs text-[#949ba4]">Vui lòng dán Token Discord trước để quét thiết bị.</div>`;
+      container.innerHTML = `<div class="col-span-full text-center py-6 text-xs text-[#8ea0be]">Vui lòng dán Token Discord trước để quét thiết bị.</div>`;
       return;
     }
-    container.innerHTML = `<div class="col-span-full text-center py-6 text-xs text-[#949ba4]">Đang quét các phiên đăng nhập...</div>`;
+    container.innerHTML = `<div class="col-span-full text-center py-6 text-xs text-[#00f0ff] font-mono">Đang quét các phiên đăng nhập...</div>`;
 
     const res = await fetch('/api/security/sessions');
     const data = await res.json();
     const sessions = data.data || [];
 
     if (sessions.length === 0) {
-      container.innerHTML = `<div class="col-span-full text-center py-6 text-xs text-[#949ba4]">Không tìm thấy phiên đăng nhập mở rộng.</div>`;
+      container.innerHTML = `<div class="col-span-full text-center py-6 text-xs text-[#8ea0be]">Không tìm thấy phiên đăng nhập mở rộng.</div>`;
       return;
     }
 
     container.innerHTML = sessions.map(s => `
-      <div class="bg-[#1e1f22] p-3 rounded-xl border border-[#383a40] space-y-1 text-xs font-mono">
+      <div class="bg-[#070a12] p-3 border border-[#00f0ff]/25 space-y-1 text-xs font-mono">
         <div class="flex items-center justify-between">
-          <span class="font-bold text-white">${this.escapeHtml(s.client_info?.os || 'Desktop')}</span>
-          <span class="text-[10px] text-emerald-400 font-bold">${s.current_session ? 'Hiện tại' : ''}</span>
+          <span class="font-bold text-[#f8fbff]">${this.escapeHtml(s.client_info?.os || 'Desktop')}</span>
+          <span class="text-[10px] text-[#05ffa1] font-bold">${s.current_session ? 'HIỆN TẠI' : ''}</span>
         </div>
-        <div class="text-[11px] text-[#949ba4]">Client: ${this.escapeHtml(s.client_info?.client || 'Discord Client')}</div>
-        <div class="text-[10px] text-gray-500">Hoạt động: ${s.approx_last_used_time ? new Date(s.approx_last_used_time).toLocaleString('vi-VN') : 'Gần đây'}</div>
+        <div class="text-[11px] text-[#00f0ff]">Client: ${this.escapeHtml(s.client_info?.client || 'Discord Client')}</div>
+        <div class="text-[10px] text-[#8ea0be]">Hoạt động: ${s.approx_last_used_time ? new Date(s.approx_last_used_time).toLocaleString('vi-VN') : 'Gần đây'}</div>
       </div>
     `).join('');
   }
@@ -1537,17 +1564,17 @@ class App {
   async loadOAuth() {
     const container = document.getElementById('oauthTokensList');
     if (!this.hasActiveDiscord()) {
-      container.innerHTML = `<div class="text-center py-6 text-xs text-[#949ba4]">Vui lòng dán Token Discord trước để quét ứng dụng OAuth2.</div>`;
+      container.innerHTML = `<div class="text-center py-6 text-xs text-[#8ea0be]">Vui lòng dán Token Discord trước để quét ứng dụng OAuth2.</div>`;
       return;
     }
-    container.innerHTML = `<div class="text-center py-6 text-xs text-[#949ba4]">Đang quét các ứng dụng OAuth2...</div>`;
+    container.innerHTML = `<div class="text-center py-6 text-xs text-[#00f0ff] font-mono">Đang quét các ứng dụng OAuth2...</div>`;
 
     const res = await fetch('/api/security/oauth');
     const data = await res.json();
     const tokens = data.data || [];
 
     if (tokens.length === 0) {
-      container.innerHTML = `<div class="text-center py-6 text-xs text-[#949ba4]">Không có ứng dụng nào được cấp quyền ủy quyền.</div>`;
+      container.innerHTML = `<div class="text-center py-6 text-xs text-[#8ea0be]">Không có ứng dụng nào được cấp quyền ủy quyền.</div>`;
       return;
     }
 
@@ -1558,15 +1585,15 @@ class App {
         : 'https://cdn.discordapp.com/embed/avatars/0.png';
 
       return `
-        <div class="flex items-center justify-between bg-[#1e1f22] p-2.5 rounded-xl border border-[#383a40]">
-          <div class="flex items-center space-x-2.5">
-            <img src="${iconUrl}" class="w-7 h-7 rounded-lg object-cover">
-            <div>
-              <span class="text-xs font-bold text-white">${this.escapeHtml(app.name || 'Bot')}</span>
-              <span class="text-[10px] text-[#949ba4] block">Scopes: ${(t.scopes || []).join(', ')}</span>
+        <div class="flex items-center justify-between bg-[#070a12] p-2.5 border border-[#00f0ff]/25">
+          <div class="flex items-center space-x-2.5 min-w-0">
+            <img src="${iconUrl}" class="w-7 h-7 border border-[#00f0ff]/35 object-cover shrink-0">
+            <div class="min-w-0">
+              <span class="text-xs font-bold text-[#f8fbff] block truncate">${this.escapeHtml(app.name || 'Bot')}</span>
+              <span class="text-[10px] text-[#8ea0be] font-mono block truncate">Scopes: ${(t.scopes || []).join(', ')}</span>
             </div>
           </div>
-          <button class="btn-revoke-oauth bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white px-2 py-1 rounded text-xs font-bold transition-all" data-id="${t.id}">
+          <button class="btn-revoke-oauth cp-btn-crimson px-2.5 py-1 text-xs font-bold shrink-0 cursor-pointer" data-id="${t.id}">
             Hủy Quyền
           </button>
         </div>
@@ -1625,18 +1652,18 @@ class App {
       btnPause.textContent = 'Tiếp tục';
       btnPause.onclick = () => this.resumeDiversity();
       badge.textContent = 'Tạm dừng';
-      badge.className = 'text-xs font-mono px-2.5 py-0.5 rounded-full bg-yellow-500/20 text-yellow-300 border border-yellow-500/30';
+      badge.className = 'text-xs font-mono px-2.5 py-0.5 bg-[#ffae00]/15 text-[#ffae00] border border-[#ffae00]/40';
     } else if (isRunning) {
       btnPause.textContent = 'Tạm dừng';
       btnPause.onclick = () => this.pauseDiversity();
       badge.textContent = 'Đang chạy (Live)';
-      badge.className = 'text-xs font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 pulse-indicator';
+      badge.className = 'text-xs font-mono px-2.5 py-0.5 bg-[#05ffa1]/15 text-[#05ffa1] border border-[#05ffa1]/45 pulse-indicator';
     } else if (status.status === 'completed') {
       badge.textContent = 'Hoàn thành!';
-      badge.className = 'text-xs font-mono px-2.5 py-0.5 rounded-full bg-blue-500/20 text-blue-300 border border-blue-500/30';
+      badge.className = 'text-xs font-mono px-2.5 py-0.5 bg-[#00f0ff]/15 text-[#00f0ff] border border-[#00f0ff]/45';
     } else {
       badge.textContent = 'Sẵn sàng';
-      badge.className = 'text-xs font-mono px-2.5 py-0.5 rounded-full bg-gray-500/20 text-gray-300 border border-gray-500/30';
+      badge.className = 'text-xs font-mono px-2.5 py-0.5 bg-[#161f33] text-[#8ea0be] border border-[#00f0ff]/25';
     }
 
     const pct = status.target > 0 ? Math.round((status.current / status.target) * 100) : 0;
@@ -1658,7 +1685,7 @@ class App {
 
     const container = document.getElementById('playtimePresetContainer');
     container.innerHTML = presets.map((p, idx) => `
-      <button class="playtime-preset-chip text-xs px-3 py-1.5 rounded-lg border border-[#3f4147] transition-all ${idx === 0 ? 'bg-[#5865f2] text-white font-bold' : 'bg-[#1e1f22] text-[#dbdee1] hover:bg-[#383a40]'}"
+      <button class="playtime-preset-chip text-xs px-3 py-1.5 border transition-all cursor-pointer ${idx === 0 ? 'cp-btn-yellow cp-chamfer-sm font-bold' : 'bg-[#070a12] text-[#e4ecfa] border-[#00f0ff]/25 hover:border-[#00f0ff] hover:text-[#00f0ff]'}"
         data-id="${p.id}" data-name="${p.name}" data-exe="${p.executable}">
         ${p.name}
       </button>
@@ -1667,9 +1694,9 @@ class App {
     container.querySelectorAll('.playtime-preset-chip').forEach(btn => {
       btn.addEventListener('click', () => {
         container.querySelectorAll('.playtime-preset-chip').forEach(b => {
-          b.className = 'playtime-preset-chip text-xs px-3 py-1.5 rounded-lg border border-[#3f4147] transition-all bg-[#1e1f22] text-[#dbdee1] hover:bg-[#383a40]';
+          b.className = 'playtime-preset-chip text-xs px-3 py-1.5 border transition-all cursor-pointer bg-[#070a12] text-[#e4ecfa] border-[#00f0ff]/25 hover:border-[#00f0ff] hover:text-[#00f0ff]';
         });
-        btn.className = 'playtime-preset-chip text-xs px-3 py-1.5 rounded-lg border border-[#3f4147] transition-all bg-[#5865f2] text-white font-bold';
+        btn.className = 'playtime-preset-chip text-xs px-3 py-1.5 border transition-all cursor-pointer cp-btn-yellow cp-chamfer-sm font-bold';
 
         this.selectedPlaytimeGame = { id: btn.dataset.id, name: btn.dataset.name, executable: btn.dataset.exe };
         if (this.playtimeMode === 'single') {
@@ -1697,9 +1724,9 @@ class App {
     const grid = document.getElementById('playtimeMultiGameGrid');
     if (!grid || !this.multiGamesList || this.multiGamesList.length === 0) return;
     grid.innerHTML = this.multiGamesList.map((g, i) => `
-      <div class="flex items-center space-x-1.5 p-1.5 rounded-lg bg-[#2b2d31] border border-[#383a40] text-[11px] hover:border-indigo-500/50 transition-all select-none" title="${g.name} (${g.executable})">
-        <span class="w-4 h-4 rounded-full bg-indigo-500/20 text-indigo-300 font-mono text-[9px] flex items-center justify-center font-bold flex-shrink-0">${i + 1}</span>
-        <span class="text-gray-200 font-medium truncate">${g.name}</span>
+      <div class="flex items-center space-x-1.5 p-1.5 bg-[#101726] border border-[#00f0ff]/20 text-[11px] hover:border-[#fcee0a]/60 transition-all select-none" title="${g.name} (${g.executable})">
+        <span class="w-4 h-4 bg-[#00f0ff]/15 text-[#00f0ff] font-mono text-[9px] flex items-center justify-center font-bold flex-shrink-0">${i + 1}</span>
+        <span class="text-[#e4ecfa] font-medium truncate">${g.name}</span>
       </div>
     `).join('');
   }
@@ -1719,11 +1746,11 @@ class App {
 
     if (btnMulti && btnSingle) {
       if (isMulti) {
-        btnMulti.className = 'px-3.5 py-1.5 rounded-lg text-xs font-black transition-all flex items-center space-x-2 bg-[#5865f2] text-white shadow-md cursor-pointer';
-        btnSingle.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center space-x-1.5 text-[#949ba4] hover:text-white cursor-pointer';
+        btnMulti.className = 'px-3.5 py-1.5 text-xs font-bold transition-all flex items-center space-x-2 cp-btn-yellow cp-chamfer-sm cursor-pointer';
+        btnSingle.className = 'px-3.5 py-1.5 text-xs font-bold transition-all flex items-center space-x-1.5 text-[#8ea0be] hover:text-[#00f0ff] cursor-pointer';
       } else {
-        btnMulti.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center space-x-2 text-[#949ba4] hover:text-white cursor-pointer';
-        btnSingle.className = 'px-3.5 py-1.5 rounded-lg text-xs font-black transition-all flex items-center space-x-1.5 bg-[#5865f2] text-white shadow-md cursor-pointer';
+        btnMulti.className = 'px-3.5 py-1.5 text-xs font-bold transition-all flex items-center space-x-2 text-[#8ea0be] hover:text-[#00f0ff] cursor-pointer';
+        btnSingle.className = 'px-3.5 py-1.5 text-xs font-bold transition-all flex items-center space-x-1.5 cp-btn-yellow cp-chamfer-sm cursor-pointer';
       }
     }
 
@@ -1739,9 +1766,9 @@ class App {
 
     if (speedTag) {
       if (isMulti) {
-        speedTag.innerHTML = `<span>⚡ Tốc độ tích lũy:</span> <strong class="text-amber-300 font-black">+30.0 Giờ / 1h thực</strong> <span class="text-[#949ba4] font-normal">(+720h / ngày)</span>`;
+        speedTag.innerHTML = `<span>Tốc độ:</span> <strong class="text-[#fcee0a] font-bold">+30.0 Giờ / 1h thực</strong> <span class="text-[#8ea0be] font-normal">(+720h / ngày)</span>`;
       } else {
-        speedTag.innerHTML = `<span>⚡ Tốc độ tích lũy:</span> <strong class="text-indigo-300 font-bold">+1.0 Giờ / 1h thực</strong> <span class="text-[#949ba4] font-normal">(+24h / ngày)</span>`;
+        speedTag.innerHTML = `<span>Tốc độ:</span> <strong class="text-[#00f0ff] font-bold">+1.0 Giờ / 1h thực</strong> <span class="text-[#8ea0be] font-normal">(+24h / ngày)</span>`;
       }
     }
 
@@ -1841,7 +1868,7 @@ class App {
 
     const badge = document.getElementById('turboInjectStatusBadge');
     if (badge) {
-      badge.className = 'text-xs font-mono px-3 py-1 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center space-x-1.5 animate-pulse';
+      badge.className = 'text-xs font-mono px-3 py-1 bg-[#fcee0a]/15 text-[#fcee0a] border border-[#fcee0a]/45 flex items-center space-x-1.5 animate-pulse';
       badge.innerHTML = `<span class="inline-block animate-spin mr-1">↻</span><span>Đang bơm +${targetHours.toLocaleString()}h...</span>`;
     }
 
@@ -1856,15 +1883,15 @@ class App {
     const statusText = document.getElementById('turboPlaytimeStatusText');
 
     if (turboBox) turboBox.classList.remove('hidden');
-    if (spinner) spinner.className = 'inline-block animate-spin text-amber-400 text-sm';
+    if (spinner) spinner.className = 'inline-block animate-spin text-[#fcee0a] text-sm';
     if (gameLabel) gameLabel.textContent = game.name;
     if (batchLabel) batchLabel.textContent = `Đợt 1 / ${totalBatches}`;
     if (percentText) percentText.textContent = '10%';
     if (bar) bar.style.width = '10%';
     if (detailText) detailText.textContent = `Đang nạp: ${Math.round(targetHours / totalBatches).toLocaleString()} / ${targetHours.toLocaleString()} Giờ`;
     if (statusText) {
-      statusText.className = 'text-amber-400 font-semibold flex items-center space-x-1.5';
-      statusText.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span><span>Đang gửi Science Telemetry đợt 1...</span>`;
+      statusText.className = 'text-[#fcee0a] font-semibold flex items-center space-x-1.5';
+      statusText.innerHTML = `<span class="w-2 h-2 bg-[#fcee0a] animate-ping"></span><span>Đang gửi Science Telemetry đợt 1...</span>`;
     }
 
     this.showToast(`⚡ Đang kích hoạt gói bơm siêu tốc +${targetHours.toLocaleString()} giờ lên Discord...`, 'info');
@@ -1882,7 +1909,7 @@ class App {
         if (bar) bar.style.width = `${percent}%`;
         if (detailText) detailText.textContent = `Đang nạp: ${currentHours.toLocaleString()} / ${targetHours.toLocaleString()} Giờ`;
         if (statusText) {
-          statusText.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span><span>Đang gửi Science Telemetry đợt ${simulatedBatch}...</span>`;
+          statusText.innerHTML = `<span class="w-2 h-2 bg-[#fcee0a] animate-ping"></span><span>Đang gửi Science Telemetry đợt ${simulatedBatch}...</span>`;
         }
       }
     }, tickerInterval);
@@ -1907,7 +1934,7 @@ class App {
 
       if (!data.success) {
         if (statusText) {
-          statusText.className = 'text-rose-400 font-semibold flex items-center space-x-1.5';
+          statusText.className = 'text-[#ff5c8d] font-semibold flex items-center space-x-1.5';
           statusText.innerHTML = `<span>❌ ${this.escapeHtml(data.message || 'Lỗi bơm giờ')}</span>`;
         }
         if (spinner) spinner.className = 'hidden';
@@ -1919,7 +1946,7 @@ class App {
         if (bar) bar.style.width = '100%';
         if (detailText) detailText.textContent = `Đã nạp thành công: +${(data.addedHours || targetHours).toLocaleString()} Giờ!`;
         if (statusText) {
-          statusText.className = 'text-emerald-400 font-bold flex items-center space-x-1.5';
+          statusText.className = 'text-[#05ffa1] font-bold flex items-center space-x-1.5';
           statusText.innerHTML = `<span>✅ Hoàn tất bơm 100% (+${(data.addedHours || targetHours).toLocaleString()}h lên Discord)!</span>`;
         }
         if (spinner) spinner.className = 'hidden';
@@ -1947,7 +1974,7 @@ class App {
     } catch (e) {
       clearInterval(ticker);
       if (statusText) {
-        statusText.className = 'text-rose-400 font-semibold flex items-center space-x-1.5';
+        statusText.className = 'text-[#ff5c8d] font-semibold flex items-center space-x-1.5';
         statusText.innerHTML = `<span>❌ Lỗi mạng: ${this.escapeHtml(e.message)}</span>`;
       }
       if (spinner) spinner.className = 'hidden';
@@ -1955,11 +1982,11 @@ class App {
     } finally {
       clearInterval(ticker);
       if (badge) {
-        badge.className = 'text-xs font-mono px-3 py-1 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center space-x-1.5 font-bold';
-        badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400"></span><span>Đã hoàn tất</span>`;
+        badge.className = 'text-xs font-mono px-3 py-1 bg-[#05ffa1]/15 text-[#05ffa1] border border-[#05ffa1]/40 flex items-center space-x-1.5 font-bold';
+        badge.innerHTML = `<span class="w-2 h-2 bg-[#05ffa1]"></span><span>Đã hoàn tất</span>`;
         setTimeout(() => {
-          badge.className = 'text-xs font-mono px-3 py-1 rounded-xl bg-amber-500/10 text-amber-300 border border-amber-500/30 flex items-center space-x-1.5';
-          badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span><span>Sẵn sàng bơm</span>`;
+          badge.className = 'text-xs font-mono px-3 py-1 bg-[#fcee0a]/12 text-[#fcee0a] border border-[#fcee0a]/40 flex items-center space-x-1.5';
+          badge.innerHTML = `<span class="w-2 h-2 bg-[#fcee0a] animate-pulse"></span><span>Sẵn sàng bơm</span>`;
         }, 5000);
       }
     }
@@ -1975,7 +2002,7 @@ class App {
 
     const badge = document.getElementById('turboDiversityStatusBadge');
     if (badge) {
-      badge.className = 'text-xs font-mono px-3 py-1 rounded-xl bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 flex items-center space-x-1.5 animate-pulse';
+      badge.className = 'text-xs font-mono px-3 py-1 bg-[#fcee0a]/15 text-[#fcee0a] border border-[#fcee0a]/45 flex items-center space-x-1.5 animate-pulse';
       badge.innerHTML = `<span class="inline-block animate-spin mr-1">↻</span><span>Đang nạp +${targetCount.toLocaleString()} games...</span>`;
     }
 
@@ -2002,8 +2029,8 @@ class App {
     } finally {
       if (badge) {
         setTimeout(() => {
-          badge.className = 'text-xs font-mono px-3 py-1 rounded-xl bg-indigo-500/10 text-indigo-300 border border-indigo-500/30 flex items-center space-x-1.5';
-          badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-indigo-400 animate-pulse"></span><span>Sẵn sàng nạp</span>`;
+          badge.className = 'text-xs font-mono px-3 py-1 bg-[#00f0ff]/12 text-[#00f0ff] border border-[#00f0ff]/35 flex items-center space-x-1.5';
+          badge.innerHTML = `<span class="w-2 h-2 bg-[#00f0ff] animate-pulse"></span><span>Sẵn sàng nạp</span>`;
         }, 5000);
       }
     }
@@ -2062,10 +2089,10 @@ class App {
     const badge = document.getElementById('playtimeStateBadge');
     if (badge) {
       if (isRunning) {
-        badge.className = 'text-xs font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold';
+        badge.className = 'text-xs font-mono px-2.5 py-0.5 bg-[#05ffa1]/15 text-[#05ffa1] border border-[#05ffa1]/45 font-bold';
         badge.textContent = 'Đang cày (Active)';
       } else {
-        badge.className = 'text-xs font-mono px-2.5 py-0.5 rounded-full bg-gray-500/20 text-gray-300 border border-gray-500/30';
+        badge.className = 'text-xs font-mono px-2.5 py-0.5 bg-[#161f33] text-[#8ea0be] border border-[#00f0ff]/25';
         badge.textContent = 'Sẵn sàng';
       }
     }
@@ -2073,11 +2100,11 @@ class App {
     const cloudBadge = document.getElementById('playtimeCloudBadge');
     if (cloudBadge) {
       if (isRunning) {
-        cloudBadge.className = 'text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center space-x-1.5 font-bold';
-        cloudBadge.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span><span>Cloud 24/7 Running</span>';
+        cloudBadge.className = 'text-[11px] font-mono px-2.5 py-0.5 bg-[#05ffa1]/15 text-[#05ffa1] border border-[#05ffa1]/45 flex items-center space-x-1.5 font-bold';
+        cloudBadge.innerHTML = '<span class="w-2 h-2 bg-[#05ffa1] animate-ping"></span><span>Cloud 24/7 Running</span>';
       } else {
-        cloudBadge.className = 'text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-gray-500/10 text-gray-400 border border-gray-500/20 flex items-center space-x-1';
-        cloudBadge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-gray-500"></span><span>Cloud 24/7 Standby</span>';
+        cloudBadge.className = 'text-[11px] font-mono px-2.5 py-0.5 bg-[#070a12] text-[#8ea0be] border border-[#00f0ff]/25 flex items-center space-x-1.5';
+        cloudBadge.innerHTML = '<span class="w-1.5 h-1.5 bg-[#00f0ff]"></span><span>Cloud 24/7 Standby</span>';
       }
     }
 
@@ -2085,10 +2112,10 @@ class App {
     const autoBadge = document.getElementById('autoInjectStatusBadge');
     if (autoBadge) {
       if (status.autoHourlyInject) {
-        autoBadge.className = 'bg-emerald-500/20 text-emerald-300 text-[10px] px-2 py-0.5 rounded-full font-bold border border-emerald-500/30';
+        autoBadge.className = 'bg-[#05ffa1]/15 text-[#05ffa1] text-[10px] px-2 py-0.5 font-mono font-bold border border-[#05ffa1]/35';
         autoBadge.textContent = 'Đang bật';
       } else {
-        autoBadge.className = 'bg-gray-500/20 text-gray-400 text-[10px] px-2 py-0.5 rounded-full font-bold border border-gray-500/30';
+        autoBadge.className = 'bg-[#161f33] text-[#8ea0be] text-[10px] px-2 py-0.5 font-mono font-bold border border-[#00f0ff]/20';
         autoBadge.textContent = 'Đã tắt';
       }
     }
@@ -2154,17 +2181,17 @@ class App {
 
       if (statusText) {
         if (turbo.status === 'running') {
-          statusText.className = 'text-amber-400 font-semibold flex items-center space-x-1.5';
-          statusText.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span><span>${this.escapeHtml(turbo.message || 'Đang gửi Science Telemetry...')}</span>`;
-          if (spinner) spinner.className = 'inline-block animate-spin text-amber-400 text-sm';
+          statusText.className = 'text-[#fcee0a] font-semibold flex items-center space-x-1.5';
+          statusText.innerHTML = `<span class="w-2 h-2 bg-[#fcee0a] animate-ping"></span><span>${this.escapeHtml(turbo.message || 'Đang gửi Science Telemetry...')}</span>`;
+          if (spinner) spinner.className = 'inline-block animate-spin text-[#fcee0a] text-sm';
         } else if (turbo.status === 'completed') {
-          statusText.className = 'text-emerald-400 font-bold flex items-center space-x-1.5';
+          statusText.className = 'text-[#05ffa1] font-bold flex items-center space-x-1.5';
           statusText.innerHTML = `<span>✅ ${this.escapeHtml(turbo.message || 'Hoàn tất bơm 100%')}</span>`;
           if (spinner) spinner.className = 'hidden';
           if (bar) bar.style.width = '100%';
           if (percentText) percentText.textContent = '100%';
         } else if (turbo.status === 'error') {
-          statusText.className = 'text-rose-400 font-semibold flex items-center space-x-1.5';
+          statusText.className = 'text-[#ff5c8d] font-semibold flex items-center space-x-1.5';
           statusText.innerHTML = `<span>❌ ${this.escapeHtml(turbo.message || 'Lỗi bơm giờ')}</span>`;
           if (spinner) spinner.className = 'hidden';
         }
@@ -2172,14 +2199,14 @@ class App {
 
       if (turboBadge) {
         if (turbo.status === 'running') {
-          turboBadge.className = 'text-xs font-mono px-3 py-1 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center space-x-1.5 animate-pulse';
+          turboBadge.className = 'text-xs font-mono px-3 py-1 bg-[#fcee0a]/20 text-[#fcee0a] border border-[#fcee0a]/45 flex items-center space-x-1.5 animate-pulse';
           turboBadge.innerHTML = `<span class="inline-block animate-spin mr-1">↻</span><span>Đang bơm (${turbo.percent}%)...</span>`;
         } else if (turbo.status === 'completed') {
-          turboBadge.className = 'text-xs font-mono px-3 py-1 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center space-x-1.5 font-bold';
-          turboBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400"></span><span>Hoàn tất 100%</span>`;
+          turboBadge.className = 'text-xs font-mono px-3 py-1 bg-[#05ffa1]/15 text-[#05ffa1] border border-[#05ffa1]/45 flex items-center space-x-1.5 font-bold';
+          turboBadge.innerHTML = `<span class="w-2 h-2 bg-[#05ffa1]"></span><span>Hoàn tất 100%</span>`;
           setTimeout(() => {
-            turboBadge.className = 'text-xs font-mono px-3 py-1 rounded-xl bg-amber-500/10 text-amber-300 border border-amber-500/30 flex items-center space-x-1.5';
-            turboBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span><span>Sẵn sàng bơm</span>`;
+            turboBadge.className = 'text-xs font-mono px-3 py-1 bg-[#fcee0a]/12 text-[#fcee0a] border border-[#fcee0a]/40 flex items-center space-x-1.5';
+            turboBadge.innerHTML = `<span class="w-2 h-2 bg-[#fcee0a] animate-pulse"></span><span>Sẵn sàng bơm</span>`;
           }, 8000);
         }
       }
@@ -2332,29 +2359,29 @@ class App {
     if (status.running) {
       if (btnStart) {
         btnStart.disabled = true;
-        btnStart.className = 'flex-1 bg-[#313338] text-gray-400 py-2.5 rounded-lg font-bold text-xs cursor-not-allowed';
+        btnStart.className = 'flex-1 bg-[#101726] text-[#8ea0be] border border-[#00f0ff]/25 py-3 text-xs font-bold uppercase cursor-not-allowed';
         btnStart.innerHTML = '<span>● Đang Stream 24/7</span>';
       }
       if (btnStop) {
         btnStop.disabled = false;
-        btnStop.className = 'bg-[#da373c] hover:bg-[#c02e33] text-white px-5 py-2.5 rounded-lg font-bold text-xs shadow-md transition-all cursor-pointer';
+        btnStop.className = 'cp-btn-crimson cp-chamfer-sm px-5 py-3 text-xs uppercase cursor-pointer';
       }
       if (badge) {
-        badge.className = 'text-xs font-mono px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30';
+        badge.className = 'text-xs font-mono px-3 py-1 bg-[#05ffa1]/15 text-[#05ffa1] border border-[#05ffa1]/45';
         badge.textContent = 'Đang phát Go Live';
       }
     } else {
       if (btnStart) {
         btnStart.disabled = false;
-        btnStart.className = 'flex-1 bg-[#5865f2] hover:bg-[#4752c4] text-white py-2.5 rounded-lg font-bold text-xs shadow-md transition-all flex items-center justify-center space-x-2 cursor-pointer';
+        btnStart.className = 'flex-1 cp-btn-yellow cp-chamfer-sm py-3 text-xs uppercase tracking-wider flex items-center justify-center space-x-2 cursor-pointer';
         btnStart.innerHTML = '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg><span>Bắt đầu Treo Stream 24/7 (Headless)</span>';
       }
       if (btnStop) {
         btnStop.disabled = true;
-        btnStop.className = 'disabled:opacity-40 disabled:cursor-not-allowed bg-[#da373c] text-white px-5 py-2.5 rounded-lg font-bold text-xs';
+        btnStop.className = 'disabled:opacity-40 disabled:cursor-not-allowed cp-btn-crimson cp-chamfer-sm px-5 py-3 text-xs uppercase';
       }
       if (badge) {
-        badge.className = 'text-xs font-mono px-3 py-1 rounded-full bg-gray-500/20 text-gray-300 border border-gray-500/30';
+        badge.className = 'text-xs font-mono px-3 py-1 bg-[#161f33] text-[#8ea0be] border border-[#00f0ff]/25';
         badge.textContent = 'Sẵn sàng';
       }
     }
@@ -2369,14 +2396,14 @@ class App {
 
     if (loopInfo) {
       if (status.lastError) {
-        loopInfo.className = 'text-[11px] text-rose-400 mt-1 font-mono break-words';
+        loopInfo.className = 'text-[11px] text-[#ff84ab] mt-1 font-mono break-words';
         loopInfo.textContent = status.lastError;
       } else if (status.running) {
-        loopInfo.className = 'text-[11px] text-emerald-300 mt-1 font-mono';
+        loopInfo.className = 'text-[11px] text-[#05ffa1] mt-1 font-mono cp-tabular';
         const rxInfo = typeof status.viewerVideoPacketsReceived === 'number' ? ` • RX: ${status.viewerVideoPacketsReceived}` : '';
         loopInfo.textContent = `Frames: ${status.videoFramesSent || 0} • TX: ${status.udpPacketsSent || 0}${rxInfo}`;
       } else {
-        loopInfo.className = 'text-[11px] text-[#949ba4] mt-1 font-mono';
+        loopInfo.className = 'text-[11px] text-[#8ea0be] mt-1 font-mono';
         loopInfo.textContent = status.protocolSummary || 'Voice v8 • AEAD + DAVE E2EE';
       }
     }
@@ -2482,22 +2509,22 @@ class App {
 
     if (specBadgeEl) {
       if (status.running && count > 0) {
-        specBadgeEl.className = 'text-[10px] text-emerald-400 font-mono flex items-center space-x-1';
-        specBadgeEl.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span><span>Đang tính giờ</span>';
+        specBadgeEl.className = 'text-[10px] text-[#05ffa1] font-mono flex items-center space-x-1';
+        specBadgeEl.innerHTML = '<span class="w-1.5 h-1.5 bg-[#05ffa1] animate-pulse"></span><span>Đang tính giờ</span>';
       } else if (status.running) {
-        specBadgeEl.className = 'text-[10px] text-amber-400 font-mono flex items-center space-x-1';
-        specBadgeEl.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span><span>Chờ người xem</span>';
+        specBadgeEl.className = 'text-[10px] text-[#fcee0a] font-mono flex items-center space-x-1';
+        specBadgeEl.innerHTML = '<span class="w-1.5 h-1.5 bg-[#fcee0a]"></span><span>Chờ người xem</span>';
       } else {
-        specBadgeEl.className = 'text-[10px] text-gray-500 font-mono';
+        specBadgeEl.className = 'text-[10px] text-[#8ea0be] font-mono';
         specBadgeEl.textContent = 'Ngoại tuyến';
       }
     }
 
     if (specListEl) {
       if (!status.running) {
-        specListEl.innerHTML = '<div class="text-[11px] text-[#949ba4] italic text-center py-2">Chưa bật luồng stream...</div>';
+        specListEl.innerHTML = '<div class="text-[11px] text-[#8ea0be] italic text-center py-2">Chưa bật luồng stream...</div>';
       } else if (specs.length === 0) {
-        specListEl.innerHTML = '<div class="text-[11px] text-amber-300/80 italic text-center py-2">Đang chờ tài khoản phụ / bạn bè vào xem...</div>';
+        specListEl.innerHTML = '<div class="text-[11px] text-[#fcee0a]/80 italic text-center py-2">Đang chờ tài khoản phụ / bạn bè vào xem...</div>';
       } else {
         specListEl.innerHTML = specs.map(s => {
           const safeName = this.escapeHtml(s.displayName || s.username || 'User');
@@ -2507,22 +2534,22 @@ class App {
           const isWatching = Boolean(s.isWatching || isBot);
 
           const badgeHtml = isBot
-            ? '<span class="text-[10px] px-2 py-0.5 rounded-full font-bold border bg-purple-500/20 text-purple-300 border-purple-500/30">🤖 Acc Phụ • Đang xem</span>'
+            ? '<span class="text-[10px] px-2 py-0.5 font-bold border bg-[#b86bff]/20 text-[#d6a4ff] border-[#b86bff]/40">🤖 Acc Phụ • Đang xem</span>'
             : isWatching
-            ? `<button onclick="window.discordApp?.toggleSpectator('${s.id}')" title="Nhấn để đổi trạng thái" class="cursor-pointer text-[10px] px-2 py-0.5 rounded-full font-bold border bg-emerald-500/20 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/30 transition-colors">👁️ Đang xem stream</button>`
-            : `<button onclick="window.discordApp?.toggleSpectator('${s.id}')" title="Nhấn để đánh dấu đang xem stream" class="cursor-pointer text-[10px] px-2 py-0.5 rounded-full font-medium border bg-blue-500/10 text-blue-300 border-blue-500/20 hover:bg-blue-500/20 transition-colors">🎧 Trong phòng thoại</button>`;
+            ? `<button onclick="window.discordApp?.toggleSpectator('${s.id}')" title="Nhấn để đổi trạng thái" class="cursor-pointer text-[10px] px-2 py-0.5 font-bold border bg-[#05ffa1]/15 text-[#05ffa1] border-[#05ffa1]/40 hover:bg-[#05ffa1]/25 transition-colors">👁️ Đang xem stream</button>`
+            : `<button onclick="window.discordApp?.toggleSpectator('${s.id}')" title="Nhấn để đánh dấu đang xem stream" class="cursor-pointer text-[10px] px-2 py-0.5 font-medium border bg-[#00f0ff]/12 text-[#00f0ff] border-[#00f0ff]/35 hover:bg-[#00f0ff]/20 transition-colors">🎧 Trong phòng thoại</button>`;
 
           const indicatorDot = isWatching
-            ? '<span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" title="Đang xem stream (Đang tính giờ Huy hiệu)"></span>'
-            : '<span class="w-2 h-2 rounded-full bg-blue-400/60" title="Có mặt trong kênh thoại"></span>';
+            ? '<span class="w-2 h-2 bg-[#05ffa1] animate-pulse" title="Đang xem stream"></span>'
+            : '<span class="w-2 h-2 bg-[#00f0ff]/70" title="Có mặt trong kênh thoại"></span>';
 
           return `
-            <div class="flex items-center justify-between p-2 rounded-lg bg-[#2b2d31] border border-[#383a40]">
+            <div class="flex items-center justify-between p-2 bg-[#101726] border border-[#00f0ff]/20">
               <div class="flex items-center space-x-2">
-                <img src="${avatarUrl}" class="w-6 h-6 rounded-full border border-gray-600 object-cover" onerror="this.src='https://cdn.discordapp.com/embed/avatars/0.png'">
+                <img src="${avatarUrl}" class="w-6 h-6 border border-[#00f0ff]/35 object-cover" onerror="this.src='https://cdn.discordapp.com/embed/avatars/0.png'">
                 <div class="flex flex-col">
-                  <span class="text-xs font-bold text-white leading-none">${safeName}</span>
-                  <span class="text-[10px] text-[#949ba4] font-mono leading-none mt-0.5">@${safeUser}</span>
+                  <span class="text-xs font-bold text-[#f8fbff] leading-none">${safeName}</span>
+                  <span class="text-[10px] text-[#8ea0be] font-mono leading-none mt-0.5">@${safeUser}</span>
                 </div>
               </div>
               <div class="flex items-center space-x-1.5">
@@ -2590,13 +2617,13 @@ class App {
 
     strip.classList.remove('hidden');
     strip.innerHTML =
-      `<span class="text-[#949ba4] font-semibold">⚡ Đang cày song song theo tài khoản:</span>` +
+      `<span class="text-[#00f0ff] font-mono font-bold">⚡ ĐANG CÀY SONG SONG:</span>` +
       activeRunners.map(r => {
         const isCurrent = r.accountId === this.selectedQuestAccountId;
         const cls = isCurrent
-          ? 'bg-indigo-500/25 text-indigo-200 border-indigo-400/50'
-          : 'bg-[#1e1f22] text-emerald-300 border-emerald-500/40 hover:bg-[#2b2d31]';
-        return `<button type="button" data-acc-id="${this.escapeHtml(r.accountId)}" class="btn-switch-quest-view px-2.5 py-1 rounded-full border font-mono text-[11px] cursor-pointer transition-all ${cls}">@${this.escapeHtml(r.username || r.label)} (${r.activeCount + r.queuedCount} đang chạy)</button>`;
+          ? 'cp-btn-yellow cp-chamfer-sm'
+          : 'bg-[#070a12] text-[#05ffa1] border-[#05ffa1]/40 hover:bg-[#05ffa1]/15';
+        return `<button type="button" data-acc-id="${this.escapeHtml(r.accountId)}" class="btn-switch-quest-view px-2.5 py-1 border font-mono text-[11px] cursor-pointer transition-all ${cls}">@${this.escapeHtml(r.username || r.label)} (${r.activeCount + r.queuedCount} đang chạy)</button>`;
       }).join('');
 
     strip.querySelectorAll('.btn-switch-quest-view').forEach(btn => {
@@ -2724,7 +2751,7 @@ class App {
     const seq = ++this._questLoadSeq;
 
     if (grid) {
-      grid.innerHTML = `<div class="col-span-full text-center py-8 text-[#949ba4] text-xs"><div class="inline-block animate-spin h-6 w-6 rounded-full border-2 border-indigo-400 border-t-transparent mb-2"></div><p>Đang tải danh sách nhiệm vụ Discord cho tài khoản đã chọn...</p></div>`;
+      grid.innerHTML = `<div class="col-span-full text-center py-8 text-[#00f0ff] text-xs font-mono"><div class="inline-block animate-spin h-6 w-6 rounded-full border-2 border-[#00f0ff] border-t-transparent mb-2"></div><p>Đang quét hợp đồng nhiệm vụ Discord cho tài khoản đã chọn...</p></div>`;
     }
 
     try {
@@ -2883,7 +2910,7 @@ class App {
 
     if (btnAuto) {
       if (activeTotal > 0) {
-        btnAuto.innerHTML = `<span class="inline-block animate-spin mr-1">↻</span><span>Đang Cày (${activeTotal} nhiệm vụ)...</span>`;
+        btnAuto.innerHTML = `<span class="inline-block animate-spin mr-1">↻</span><span>[FARMING: ${activeTotal} NV]...</span>`;
       } else {
         btnAuto.innerHTML = `<span>⚡ Cày Tất Cả Chưa Xong</span>`;
       }
@@ -2891,7 +2918,8 @@ class App {
 
     if (banner) {
       if (activeTotal > 0) {
-        banner.classList.remove('hidden');
+        banner.classList.remove('hidden', 'border-[#05ffa1]/45', 'bg-[#05ffa1]/8');
+        banner.classList.add('border-[#00f0ff]/45', 'bg-[#00f0ff]/6');
         const runningNames = activeJobs.map(j => `${j.questName} (${j.progressPercent}%)`).join(' • ');
         const avgPct = activeJobs.length > 0
           ? Math.round(activeJobs.reduce((acc, j) => acc + (j.progressPercent || 0), 0) / activeJobs.length)
@@ -2899,24 +2927,37 @@ class App {
         const maxEta = activeJobs.reduce((m, j) => Math.max(m, j.etaSeconds || 0), 0);
 
         if (titleEl) {
-          titleEl.textContent = `🚀 @${runner.username || ''} đang cày ${activeJobs.length} nhiệm vụ${queuedJobs.length > 0 ? ` (+${queuedJobs.length} chờ)` : ''}`;
+          titleEl.className = 'text-xs font-bold text-[#00f0ff] uppercase tracking-wider font-mono';
+          titleEl.textContent = `🚀 @${runner.username || ''} // ĐANG CÀY ${activeJobs.length} NHIỆM VỤ${queuedJobs.length > 0 ? ` (+${queuedJobs.length} CHỜ)` : ''}`;
         }
         if (countBadge) {
-          countBadge.textContent = `⚡ ${activeJobs.length} Song Song • TB ${avgPct}%`;
+          countBadge.className = 'cp-chamfer-sm bg-[#00f0ff]/15 text-[#00f0ff] border border-[#00f0ff]/45 px-2.5 py-0.5 text-[10px] font-bold font-mono cp-tabular shrink-0 whitespace-nowrap';
+          countBadge.textContent = `⚡ ${activeJobs.length} SONG SONG • TB ${avgPct}%`;
         }
         if (timeProgress) {
           timeProgress.textContent = `${runningNames || 'Đang khởi tạo...'} • Ước tính xong phiên hiện tại: ~${this.formatQuestSeconds(maxEta)}`;
         }
         if (progressBar) {
+          progressBar.className = 'cp-progress-fill h-full bg-gradient-to-r from-[#00f0ff] to-[#fcee0a] transition-all duration-700';
           progressBar.style.width = `${avgPct}%`;
         }
       } else if (jobs.some(j => j.status === 'completed')) {
         const doneCount = jobs.filter(j => j.status === 'completed').length;
-        banner.classList.remove('hidden');
-        if (titleEl) titleEl.textContent = `✅ Đã hoàn thành ${doneCount} nhiệm vụ cho @${runner?.username || 'tài khoản'} — ĐÃ DỪNG HOÀN TOÀN 100%`;
-        if (countBadge) countBadge.textContent = `🛑 0 tiến trình ngầm`;
+        banner.classList.remove('hidden', 'border-[#00f0ff]/45', 'bg-[#00f0ff]/6');
+        banner.classList.add('border-[#05ffa1]/45', 'bg-[#05ffa1]/8');
+        if (titleEl) {
+          titleEl.className = 'text-xs font-bold text-[#05ffa1] uppercase tracking-wider font-mono';
+          titleEl.textContent = `✅ ĐÃ HOÀN THÀNH ${doneCount} NHIỆM VỤ (@${runner?.username || 'ACCOUNT'}) — DEAD-STOP 100%`;
+        }
+        if (countBadge) {
+          countBadge.className = 'cp-chamfer-sm bg-[#05ffa1]/15 text-[#05ffa1] border border-[#05ffa1]/45 px-2.5 py-0.5 text-[10px] font-bold font-mono cp-tabular shrink-0 whitespace-nowrap';
+          countBadge.textContent = `🛑 0 TIẾN TRÌNH NGẦM`;
+        }
         if (timeProgress) timeProgress.textContent = `Đã ngắt sạch kết nối Gateway & dừng mọi bộ đếm (không gửi thêm bất kỳ request nào lên Discord). Bạn có thể bấm Nhận Thưởng!`;
-        if (progressBar) progressBar.style.width = '100%';
+        if (progressBar) {
+          progressBar.className = 'cp-progress-fill h-full bg-[#05ffa1] transition-all duration-700';
+          progressBar.style.width = '100%';
+        }
       } else {
         banner.classList.add('hidden');
       }
@@ -2990,63 +3031,63 @@ class App {
     if (btnSel) {
       btnSel.disabled = count === 0;
       btnSel.className = count > 0
-        ? 'bg-indigo-600 hover:bg-indigo-500 text-white px-3.5 py-2 rounded-xl font-bold transition-all shadow-md cursor-pointer'
-        : 'bg-indigo-600/40 text-indigo-300 border border-indigo-500/30 px-3.5 py-2 rounded-xl font-bold transition-all cursor-not-allowed';
+        ? 'cp-btn-cyan cp-chamfer-sm px-3.5 py-2 text-xs uppercase cursor-pointer'
+        : 'cp-btn-cyan cp-chamfer-sm px-3.5 py-2 text-xs uppercase opacity-45 cursor-not-allowed';
     }
     if (btnSelectAll) {
       const allSelected = eligibleIds.length > 0 && eligibleIds.every(id => this.selectedQuestIds.has(id));
-      btnSelectAll.textContent = allSelected ? '⬜ Bỏ chọn tất cả' : '☑️ Chọn tất cả chưa xong';
+      btnSelectAll.textContent = allSelected ? '⬜ Bỏ chọn tất cả' : '☑️ Chọn tất cả';
     }
   }
 
   _buildQuestStatusPillHtml(q) {
     if (q.jobStatus === 'running') {
-      return '<span class="px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 text-[10px] font-bold animate-pulse">● Đang cày...</span>';
+      return '<span class="px-2 py-0.5 bg-[#00f0ff]/15 text-[#00f0ff] border border-[#00f0ff]/45 text-[10px] font-mono font-bold animate-pulse">● ĐANG CÀY</span>';
     }
     if (q.jobStatus === 'enrolling') {
-      return '<span class="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-bold">↻ Đang nhận...</span>';
+      return '<span class="px-2 py-0.5 bg-[#fcee0a]/15 text-[#fcee0a] border border-[#fcee0a]/45 text-[10px] font-mono font-bold">↻ ĐANG NHẬN</span>';
     }
     if (q.jobStatus === 'queued') {
-      return '<span class="px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300 border border-blue-500/40 text-[10px] font-bold">⏳ Trong hàng chờ</span>';
+      return '<span class="px-2 py-0.5 bg-[#161f33] text-[#00f0ff] border border-[#00f0ff]/35 text-[10px] font-mono font-bold">⏳ HÀNG CHỜ</span>';
     }
     if (q.statusCategory === 'claimed') {
-      return '<span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">✅ Đã nhận thưởng</span>';
+      return '<span class="px-2 py-0.5 bg-[#05ffa1]/12 text-[#05ffa1] border border-[#05ffa1]/35 text-[10px] font-mono font-bold">✓ ĐÃ NHẬN</span>';
     }
     if (q.statusCategory === 'claimable') {
-      return '<span class="px-2 py-0.5 rounded-full bg-emerald-500/25 text-emerald-300 border border-emerald-400/50 text-[10px] font-bold">🎁 Xong 100%</span>';
+      return '<span class="px-2 py-0.5 bg-[#05ffa1]/20 text-[#05ffa1] border border-[#05ffa1]/60 text-[10px] font-mono font-bold">🎁 XONG 100%</span>';
     }
     if (q.statusCategory === 'expired') {
-      return '<span class="px-2 py-0.5 rounded-full bg-stone-500/20 text-stone-400 border border-stone-500/30 text-[10px] font-bold">Hết hạn</span>';
+      return '<span class="px-2 py-0.5 bg-[#101726] text-[#8ea0be] border border-[#8ea0be]/30 text-[10px] font-mono font-bold">HẾT HẠN</span>';
     }
-    return '<span class="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">Chưa hoàn thành</span>';
+    return '<span class="px-2 py-0.5 bg-[#fcee0a]/12 text-[#fcee0a] border border-[#fcee0a]/40 text-[10px] font-mono font-bold">CHƯA XONG</span>';
   }
 
   _buildQuestActionBtnHtml(q) {
     const isVnMode = (this.questRegionConfig?.regionMode || 'vn_only') === 'vn_only';
     const vnExcludeBtn = isVnMode && !this.questRegionConfig?.hasVnAllowlist && q.statusCategory === 'uncompleted'
-      ? `<button type="button" class="btn-exclude-quest-vn px-2.5 py-2 rounded-xl text-[11px] font-semibold bg-[#1e1f22] hover:bg-rose-500/20 text-[#949ba4] hover:text-rose-300 border border-[#3f4147] transition-all cursor-pointer flex-shrink-0" title="Ẩn nhiệm vụ không có ở Việt Nam khỏi mọi tài khoản" data-id="${this.escapeHtml(q.id)}">🚫 Ngoài VN</button>`
+      ? `<button type="button" class="btn-exclude-quest-vn px-2.5 py-2 text-[11px] font-mono font-semibold bg-[#070a12] hover:bg-[#ff2a6d]/20 text-[#8ea0be] hover:text-[#ff5c8d] border border-[#00f0ff]/25 hover:border-[#ff2a6d]/45 transition-all cursor-pointer flex-shrink-0" title="Ẩn nhiệm vụ không có ở Việt Nam" data-id="${this.escapeHtml(q.id)}">🚫 Ngoài VN</button>`
       : '';
 
     if (q.statusCategory === 'claimed') {
-      return `<button disabled class="w-full bg-[#1e1f22] text-[#949ba4] py-2 rounded-xl text-xs font-semibold border border-[#3f4147] cursor-not-allowed">✅ Đã nhận ${this.escapeHtml(q.rewardName)}</button>`;
+      return `<button disabled class="w-full bg-[#070a12] text-[#8ea0be] py-2 text-xs font-mono font-semibold border border-[#00f0ff]/20 cursor-not-allowed">✓ Đã nhận ${this.escapeHtml(q.rewardName)}</button>`;
     }
     if (q.statusCategory === 'claimable') {
-      return `<button type="button" class="btn-claim-quest w-full bg-emerald-500 hover:bg-emerald-400 text-black py-2 rounded-xl text-xs font-black transition-all shadow-md cursor-pointer" data-id="${this.escapeHtml(q.id)}">🎁 Nhận Thưởng (${this.escapeHtml(q.rewardName)})</button>`;
+      return `<button type="button" class="btn-claim-quest w-full cp-btn-emerald cp-chamfer-sm py-2 text-xs uppercase tracking-wider cursor-pointer" data-id="${this.escapeHtml(q.id)}">🎁 Nhận Thưởng (${this.escapeHtml(q.rewardName)})</button>`;
     }
     if (q.statusCategory === 'expired') {
-      return `<button disabled class="w-full bg-[#1e1f22] text-stone-500 py-2 rounded-xl text-xs font-semibold border border-[#3f4147] cursor-not-allowed">⏳ Chiến dịch đã kết thúc</button>`;
+      return `<button disabled class="w-full bg-[#070a12] text-[#8ea0be] py-2 text-xs font-mono font-semibold border border-[#8ea0be]/20 cursor-not-allowed">Chiến dịch đã kết thúc</button>`;
     }
     if (!q.supported) {
-      const lockedBtn = `<button disabled class="flex-1 w-full bg-[#1e1f22] text-stone-400 py-2 rounded-xl text-xs font-semibold border border-[#3f4147] cursor-not-allowed truncate px-2">🔒 ${this.escapeHtml(q.unsupportedReason || 'Chưa hỗ trợ')}</button>`;
+      const lockedBtn = `<button disabled class="flex-1 w-full bg-[#070a12] text-[#8ea0be] py-2 text-xs font-semibold border border-[#00f0ff]/20 cursor-not-allowed truncate px-2">🔒 ${this.escapeHtml(q.unsupportedReason || 'Chưa hỗ trợ')}</button>`;
       return vnExcludeBtn ? `<div class="flex items-center gap-2">${lockedBtn}${vnExcludeBtn}</div>` : lockedBtn;
     }
     if (q.jobStatus === 'running' || q.jobStatus === 'enrolling' || q.jobStatus === 'queued') {
-      return `<button type="button" class="btn-stop-single-quest w-full bg-rose-600/80 hover:bg-rose-500 text-white py-2 rounded-xl text-xs font-bold transition-all shadow-md cursor-pointer" data-id="${this.escapeHtml(q.id)}">⏹ Dừng nhiệm vụ này</button>`;
+      return `<button type="button" class="btn-stop-single-quest w-full cp-btn-crimson cp-chamfer-sm py-2 text-xs uppercase cursor-pointer" data-id="${this.escapeHtml(q.id)}">⏹ Dừng nhiệm vụ này</button>`;
     }
     const label = q.isVideo
       ? `▶️ Cày Video (${this.formatQuestSeconds(q.targetSeconds - q.currentSeconds)})`
       : `▶️ Cày Game (${Math.max(1, Math.ceil((q.targetSeconds - q.currentSeconds) / 60))} phút)`;
-    const mainBtn = `<button type="button" class="btn-farm-single-quest flex-1 w-full bg-[#5865f2] hover:bg-[#4752c4] text-white py-2 rounded-xl text-xs font-bold transition-all shadow-md cursor-pointer" data-id="${this.escapeHtml(q.id)}">${label}</button>`;
+    const mainBtn = `<button type="button" class="btn-farm-single-quest flex-1 w-full cp-btn-yellow cp-chamfer-sm py-2 text-xs uppercase tracking-wide cursor-pointer" data-id="${this.escapeHtml(q.id)}">${label}</button>`;
     return vnExcludeBtn ? `<div class="flex items-center gap-2">${mainBtn}${vnExcludeBtn}</div>` : mainBtn;
   }
 
@@ -3099,8 +3140,8 @@ class App {
     document.querySelectorAll('.quest-filter-btn').forEach(btn => {
       const active = btn.dataset.qfilter === this.questFilter;
       btn.className = active
-        ? 'quest-filter-btn bg-amber-500/20 text-amber-300 border border-amber-500/40 px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer'
-        : 'quest-filter-btn bg-[#1e1f22] text-[#949ba4] border border-[#3f4147] px-3 py-1.5 rounded-lg hover:text-white transition-all cursor-pointer';
+        ? 'quest-filter-btn cp-btn-yellow cp-chamfer-sm px-3 py-1.5 font-bold cursor-pointer'
+        : 'quest-filter-btn bg-[#070a12] text-[#8ea0be] border border-[#00f0ff]/25 px-3 py-1.5 hover:text-[#00f0ff] transition-all cursor-pointer';
     });
 
     let filtered = this.cachedQuests || [];
@@ -3118,7 +3159,7 @@ class App {
         : (this.questFilter === 'expired'
             ? 'Không có nhiệm vụ nào đã hết hạn trong lịch sử 30 ngày.'
             : 'Không có nhiệm vụ nào trong mục lọc này.');
-      grid.innerHTML = `<div class="col-span-full text-center py-10 text-[#949ba4] text-xs">${emptyMsg}</div>`;
+      grid.innerHTML = `<div class="col-span-full text-center py-10 text-[#8ea0be] text-xs cp-card">${emptyMsg}</div>`;
       return;
     }
 
@@ -3143,46 +3184,46 @@ class App {
         : '';
       const taskBadge = taskLabelMap[q.taskType] || q.taskType;
       const syncedTag = q.isSynced
-        ? '<span class="px-1.5 py-0.5 rounded-md bg-emerald-600/85 text-[10px] font-bold text-white border border-emerald-400/40">🛰️ Sync</span>'
+        ? '<span class="px-1.5 py-0.5 bg-[#05ffa1]/15 text-[10px] font-mono font-bold text-[#05ffa1] border border-[#05ffa1]/40">🛰️ SYNC</span>'
         : '';
       const pct = q.progressPercent || 0;
       const etaStr = isActiveJob && q.etaSeconds > 0 ? ` • còn ~${this.formatQuestSeconds(q.etaSeconds)}` : '';
 
       const borderCls = isActiveJob
-        ? 'border-indigo-400 shadow-indigo-500/20'
-        : (isSelected ? 'border-amber-400/70' : 'border-[#383a40] hover:border-[#5865f2]/60');
+        ? 'border-[#00f0ff] shadow-[0_0_24px_rgba(0,240,255,0.2)] cp-reticle'
+        : (isSelected ? 'border-[#fcee0a] shadow-[0_0_20px_rgba(252,238,10,0.14)] cp-reticle' : 'border-[#00f0ff]/25 hover:border-[#00f0ff]/65');
 
       const heroHtml = q.heroImage
-        ? `<div class="relative h-28 bg-[#1e1f22] overflow-hidden border-b border-[#383a40]">
+        ? `<div class="relative h-32 bg-[#070a12] overflow-hidden border-b border-[#00f0ff]/25">
              <img src="${this.escapeHtml(q.heroImage)}" alt="" class="w-full h-full object-cover opacity-85" onerror="this.parentElement.style.display='none'">
-             <div class="absolute inset-0 bg-gradient-to-t from-[#242629] via-transparent to-black/30"></div>
+             <div class="absolute inset-0 bg-gradient-to-t from-[#101726] via-transparent to-black/45"></div>
              <div class="absolute top-2 left-2 flex items-center space-x-1.5">
-               <span class="px-2 py-0.5 rounded-md bg-black/70 text-[10px] font-bold text-gray-200 border border-white/10">${taskBadge}</span>
+               <span class="px-2 py-0.5 bg-[#070a12]/85 text-[10px] font-mono font-bold text-[#00f0ff] border border-[#00f0ff]/40">${taskBadge}</span>
                ${syncedTag}
              </div>
-             ${q.rewardOrbs ? `<div class="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-indigo-600/90 text-white text-[10px] font-black border border-indigo-300/40 shadow">💎 +${q.rewardOrbs} Orbs</div>` : ''}
+             ${q.rewardOrbs ? `<div class="absolute top-2 right-2 px-2.5 py-0.5 bg-[#fcee0a] text-[#05060b] text-[10px] font-mono font-bold cp-chamfer-sm shadow">+${q.rewardOrbs} ORBS</div>` : ''}
            </div>`
         : `<div class="px-4 pt-3 flex items-center justify-between">
              <div class="flex items-center space-x-1.5">
-               <span class="px-2 py-0.5 rounded-md bg-[#1e1f22] text-[10px] font-bold text-gray-300 border border-[#3f4147]">${taskBadge}</span>
+               <span class="px-2 py-0.5 bg-[#070a12] text-[10px] font-mono font-bold text-[#00f0ff] border border-[#00f0ff]/35">${taskBadge}</span>
                ${syncedTag}
              </div>
-             ${q.rewardOrbs ? `<span class="px-2 py-0.5 rounded-full bg-indigo-600/80 text-white text-[10px] font-black">💎 +${q.rewardOrbs} Orbs</span>` : ''}
+             ${q.rewardOrbs ? `<span class="px-2.5 py-0.5 bg-[#fcee0a] text-[#05060b] text-[10px] font-mono font-bold cp-chamfer-sm">+${q.rewardOrbs} ORBS</span>` : ''}
            </div>`;
 
       return `
-        <div data-quest-card="${this.escapeHtml(q.id)}" class="bg-[#242629] rounded-2xl border ${borderCls} overflow-hidden flex flex-col justify-between shadow-lg transition-all">
+        <div data-quest-card="${this.escapeHtml(q.id)}" class="cp-card ${borderCls} overflow-hidden flex flex-col justify-between transition-all">
           ${heroHtml}
           <div class="p-4 flex-1 flex flex-col justify-between space-y-3">
             <div class="space-y-1.5">
               <div class="flex items-start justify-between gap-2">
                 <label class="flex items-start space-x-2 ${canCheck ? 'cursor-pointer' : ''} flex-1 min-w-0">
                   ${canCheck
-                    ? `<input type="checkbox" class="quest-select-cb mt-1 w-4 h-4 accent-[#5865f2] rounded flex-shrink-0 cursor-pointer" data-id="${this.escapeHtml(q.id)}" ${isSelected ? 'checked' : ''}>`
+                    ? `<input type="checkbox" class="quest-select-cb mt-1 w-4 h-4 accent-[#fcee0a] flex-shrink-0 cursor-pointer" data-id="${this.escapeHtml(q.id)}" ${isSelected ? 'checked' : ''}>`
                     : ''}
                   <div class="min-w-0">
-                    <h3 class="text-sm font-black text-white leading-snug line-clamp-2">${this.escapeHtml(q.questName)}</h3>
-                    <div class="text-[11px] text-[#949ba4] truncate mt-0.5">
+                    <h3 class="text-sm font-bold text-[#f8fbff] leading-snug line-clamp-2">${this.escapeHtml(q.questName)}</h3>
+                    <div class="text-[11px] text-[#8ea0be] truncate mt-0.5 font-mono">
                       <span>${this.escapeHtml(q.publisher)}</span>
                       ${expStr ? `<span class="mx-1">•</span><span>${expStr}</span>` : ''}
                     </div>
@@ -3191,22 +3232,22 @@ class App {
                 <div class="q-status-pill flex-shrink-0">${this._buildQuestStatusPillHtml(q)}</div>
               </div>
 
-              <p class="text-xs text-[#b5bac1] leading-relaxed line-clamp-2">${this.escapeHtml(q.taskDescription)}</p>
-              <div class="text-[11px] text-fuchsia-300 font-semibold">🎁 Phần thưởng: ${this.escapeHtml(q.rewardName)}</div>
+              <p class="text-xs text-[#e4ecfa]/80 leading-relaxed line-clamp-2">${this.escapeHtml(q.taskDescription)}</p>
+              <div class="text-[11px] text-[#fcee0a] font-mono font-semibold">🎁 Phần thưởng: ${this.escapeHtml(q.rewardName)}</div>
             </div>
 
             <div class="space-y-2.5 pt-1">
               <div class="space-y-1">
-                <div class="flex items-center justify-between text-[11px] font-mono text-[#949ba4]">
-                  <span>Tiến độ</span>
-                  <span class="q-progress-text text-gray-200">${this.formatQuestSeconds(q.currentSeconds)} / ${this.formatQuestSeconds(q.targetSeconds)} (${pct}%)${etaStr}</span>
+                <div class="flex items-center justify-between text-[11px] font-mono text-[#8ea0be]">
+                  <span>TIẾN ĐỘ</span>
+                  <span class="q-progress-text text-[#00f0ff] cp-tabular">${this.formatQuestSeconds(q.currentSeconds)} / ${this.formatQuestSeconds(q.targetSeconds)} (${pct}%)${etaStr}</span>
                 </div>
-                <div class="w-full bg-[#1e1f22] h-2 rounded-full overflow-hidden border border-[#3f4147]">
-                  <div class="q-progress-bar h-full bg-gradient-to-r from-[#5865f2] to-emerald-400 rounded-full transition-all duration-300" style="width: ${pct}%"></div>
+                <div class="w-full cp-progress-track h-2">
+                  <div class="q-progress-bar h-full cp-progress-fill" style="width: ${pct}%"></div>
                 </div>
               </div>
 
-              ${q.jobError ? `<div class="text-[11px] text-rose-400 font-mono break-words">❌ ${this.escapeHtml(q.jobError)}</div>` : ''}
+              ${q.jobError ? `<div class="text-[11px] text-[#ff5c8d] font-mono break-words">❌ ${this.escapeHtml(q.jobError)}</div>` : ''}
 
               <div class="q-action-area" data-rendered-state="${q.statusCategory}:${q.jobStatus || 'idle'}">
                 ${this._buildQuestActionBtnHtml(q)}
@@ -3377,10 +3418,10 @@ class App {
     const regionStatusEl = document.getElementById('questRegionStatusBadge');
     if (regionStatusEl) {
       if (rc.regionMode === 'all') {
-        regionStatusEl.className = 'text-[11px] font-mono text-amber-300 bg-amber-500/10 border border-amber-500/30 px-2.5 py-1 rounded-lg';
+        regionStatusEl.className = 'text-[11px] font-mono text-[#fcee0a] bg-[#fcee0a]/10 border border-[#fcee0a]/40 px-2.5 py-1';
         regionStatusEl.textContent = '🌍 Đang hiện tất cả khu vực (gồm cả US từ server Render)';
       } else if (rc.hasVnAllowlist) {
-        regionStatusEl.className = 'text-[11px] font-mono text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1 rounded-lg';
+        regionStatusEl.className = 'text-[11px] font-mono text-[#05ffa1] bg-[#05ffa1]/10 border border-[#05ffa1]/40 px-2.5 py-1';
         if (hiddenUncompleted > 0) {
           regionStatusEl.textContent = `🇻🇳 Đã lọc tự động Khu Vực Việt Nam (${rc.vnAllowedCount} nguồn VN • đã ẩn ${hiddenUncompleted} quest ngoài VN)`;
         } else if (data.vnDirectSynced) {
@@ -3389,16 +3430,16 @@ class App {
           regionStatusEl.textContent = `🇻🇳 Đã lọc chỉ Khu Vực Việt Nam (${rc.vnAllowedCount} nguồn VN)`;
         }
       } else if (this.lastVnProbeState?.status === 'blocked_by_browser') {
-        regionStatusEl.className = 'text-[11px] font-mono text-amber-200 bg-amber-500/10 border border-amber-500/30 px-2.5 py-1 rounded-lg';
+        regionStatusEl.className = 'text-[11px] font-mono text-[#ffae00] bg-[#ffae00]/10 border border-[#ffae00]/40 px-2.5 py-1';
         regionStatusEl.textContent = '⚠️ Trình duyệt chặn kết nối tới discord.com — Tắt AdBlock/Khiên trang này hoặc dùng Console';
       } else if (this.lastVnProbeState?.status === 'foreign_ip') {
-        regionStatusEl.className = 'text-[11px] font-mono text-amber-200 bg-amber-500/10 border border-amber-500/30 px-2.5 py-1 rounded-lg';
+        regionStatusEl.className = 'text-[11px] font-mono text-[#ffae00] bg-[#ffae00]/10 border border-[#ffae00]/40 px-2.5 py-1';
         regionStatusEl.textContent = `🌏 Đang truy cập từ IP ${this.lastVnProbeState.country || 'nước ngoài'} — Chưa ghi đè vùng VN`;
       } else if (rc.vnBlockedCount > 0) {
-        regionStatusEl.className = 'text-[11px] font-mono text-indigo-300 bg-indigo-500/10 border border-indigo-500/30 px-2.5 py-1 rounded-lg';
+        regionStatusEl.className = 'text-[11px] font-mono text-[#00f0ff] bg-[#00f0ff]/10 border border-[#00f0ff]/40 px-2.5 py-1';
         regionStatusEl.textContent = `🇻🇳 Đã ẩn thủ công ${hiddenUncompleted || rc.vnBlockedCount} quest ngoài VN • Bấm Đồng Bộ Tự Động IP VN`;
       } else {
-        regionStatusEl.className = 'text-[11px] font-mono text-amber-200 bg-amber-500/10 border border-amber-500/30 px-2.5 py-1 rounded-lg';
+        regionStatusEl.className = 'text-[11px] font-mono text-[#fcee0a] bg-[#fcee0a]/10 border border-[#fcee0a]/40 px-2.5 py-1';
         regionStatusEl.textContent = '⚠️ Chế độ Chỉ VN bật — Bấm Đồng Bộ Tự Động IP VN để lọc sạch quảng cáo Mỹ';
       }
     }
@@ -3413,7 +3454,7 @@ class App {
       vnNotice.classList.toggle('hidden', rc.regionMode !== 'vn_only' || Boolean(rc.hasVnAllowlist));
       const vnDesc = document.getElementById('questVnSetupDesc');
       if (vnDesc && this.lastVnProbeState?.status === 'blocked_by_browser') {
-        vnDesc.innerHTML = '🛡️ Trình duyệt (như <strong class="text-white">Opera GX AdBlock / Tracker Shield</strong> hoặc tiện ích chặn quảng cáo) vừa chặn kết nối tới <code class="text-indigo-300">discord.com</code>. Hãy tắt khiên chặn cho trang web này rồi bấm <strong class="text-white">⚡ Đồng Bộ Tự Động IP VN</strong> để lọc hoàn toàn tự động — hoặc dùng cách dán Console dự phòng bên dưới.';
+        vnDesc.innerHTML = '🛡️ Trình duyệt (như <strong class="text-[#fcee0a]">Opera GX AdBlock / Tracker Shield</strong> hoặc tiện ích chặn quảng cáo) vừa chặn kết nối tới <code class="text-[#00f0ff]">discord.com</code>. Hãy tắt khiên chặn cho trang web này rồi bấm <strong class="text-[#fcee0a]">⚡ Đồng Bộ Tự Động IP VN</strong> để lọc hoàn toàn tự động — hoặc dùng cách dán Console dự phòng bên dưới.';
       }
     }
 
@@ -3430,19 +3471,19 @@ class App {
 
     if (suspendedUntil && new Date(suspendedUntil).getTime() > nowMs) {
       const endStr = new Date(suspendedUntil).toLocaleString('vi-VN');
-      alertEl.className = 'p-4 rounded-xl border text-xs font-semibold leading-relaxed bg-rose-500/15 border-rose-500/40 text-rose-200';
+      alertEl.className = 'p-4 border text-xs font-semibold leading-relaxed bg-[#ff2a6d]/15 border-[#ff2a6d]/55 text-[#ffd1df]';
       alertEl.textContent = `🚨 Tài khoản này đang bị Discord tạm đình chỉ quyền Nhiệm Vụ đến ${endStr}. Tool đã tự động khóa cày trên tài khoản này để bảo vệ nick — bạn có thể chuyển sang tài khoản khác ở ô chọn bên trên!`;
       return;
     }
 
     if (enrollBlockedUntil && new Date(enrollBlockedUntil).getTime() > nowMs) {
       const endStr = new Date(enrollBlockedUntil).toLocaleString('vi-VN');
-      alertEl.className = 'p-4 rounded-xl border text-xs font-semibold leading-relaxed bg-amber-500/15 border-amber-500/40 text-amber-200';
+      alertEl.className = 'p-4 border text-xs font-semibold leading-relaxed bg-[#ffae00]/15 border-[#ffae00]/45 text-[#fff2c2]';
       alertEl.textContent = `⏳ Tài khoản này đang trong thời gian chờ nhận nhiệm vụ mới đến ${endStr}.`;
       return;
     }
 
-    alertEl.className = 'hidden p-4 rounded-xl border text-xs font-medium leading-relaxed';
+    alertEl.className = 'hidden p-4 border text-xs font-medium leading-relaxed';
     alertEl.textContent = '';
   }
 
@@ -3649,9 +3690,9 @@ class App {
     const div = document.createElement('div');
     div.className = 'log-entry';
     div.innerHTML = `
-      <span class="text-[#949ba4] font-mono text-[11px] select-none">[${displayTime}]</span>
+      <span class="text-[#8ea0be] font-mono cp-tabular text-[11px] select-none">[${displayTime}]</span>
       <span class="log-badge badge-${log.level}">${log.level}</span>
-      <span class="flex-1 font-mono text-xs text-[#dbdee1]">${this.escapeHtml(log.message)}</span>
+      <span class="flex-1 font-mono text-xs text-[#e4ecfa]">${this.escapeHtml(log.message)}</span>
     `;
 
     container.appendChild(div);
@@ -3679,7 +3720,7 @@ class App {
     const alertBox = document.getElementById('tokenModalAlert');
     if (alertBox) {
       if (forUsername) {
-        alertBox.className = 'text-xs p-3 rounded-xl border font-mono bg-amber-500/10 border-amber-500/30 text-amber-200 block mb-2';
+        alertBox.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#fcee0a]/10 border-[#fcee0a]/45 text-[#fff79a] block mb-2';
         alertBox.textContent = `🔑 Dán Token Discord mới cho @${forUsername} để thay thế Token đã hết hạn (401).`;
       } else {
         alertBox.classList.add('hidden');
@@ -3725,37 +3766,75 @@ class App {
       });
     }
 
-    // Sidebar Tabs Navigation (Mục 1 -> 7 bên trái)
-    document.querySelectorAll('.tab-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const targetTab = btn.dataset.tab;
-        document.querySelectorAll('.tab-btn').forEach(b => {
-          b.className = 'tab-btn w-full px-3.5 py-3 rounded-xl font-bold text-xs transition-all flex items-center justify-between text-[#949ba4] hover:text-white hover:bg-[#2e3035]/70 border border-transparent text-left cursor-pointer group';
-        });
-        btn.className = 'tab-btn active w-full px-3.5 py-3 rounded-xl font-bold text-xs transition-all flex items-center justify-between text-white bg-gradient-to-r from-[#5865f2]/25 to-[#5865f2]/10 border border-[#5865f2]/50 shadow-md text-left cursor-pointer group';
+    // Cyberpunk FX Mode Toggle (Max / Lite)
+    document.getElementById('btnToggleCyberFx')?.addEventListener('click', () => this.toggleCyberFx());
 
-        document.querySelectorAll('.tab-content').forEach(c => c.classList.add('hidden'));
-        document.getElementById(targetTab)?.classList.remove('hidden');
+    // Unified Main Navigation Switcher (Desktop Sidebar + Mobile Quick Strip synced two-way)
+    const DESKTOP_TAB_ACTIVE = 'tab-btn active w-full px-3 py-2.5 font-bold text-xs transition-all flex items-center justify-between text-[#f8fbff] bg-gradient-to-r from-[#fcee0a]/18 via-[#00f0ff]/10 to-transparent border-l-4 border-[#fcee0a] border-y border-r border-[#fcee0a]/35 text-left cursor-pointer group';
+    const DESKTOP_TAB_ADMIN_ACTIVE = 'tab-btn active w-full px-3 py-2.5 font-bold text-xs transition-all flex items-center justify-between text-[#f8fbff] bg-gradient-to-r from-[#ff2a6d]/22 via-[#ff2a6d]/8 to-transparent border-l-4 border-[#ff2a6d] border-y border-r border-[#ff2a6d]/45 text-left cursor-pointer group';
+    const DESKTOP_TAB_IDLE = 'tab-btn w-full px-3 py-2.5 font-bold text-xs transition-all flex items-center justify-between text-[#8ea0be] hover:text-[#f8fbff] hover:bg-[#161f33]/75 border border-transparent hover:border-[#00f0ff]/25 text-left cursor-pointer group';
+    const DESKTOP_TAB_ADMIN_IDLE = 'tab-btn w-full px-3 py-2.5 font-bold text-xs transition-all flex items-center justify-between text-[#8ea0be] hover:text-[#f8fbff] hover:bg-[#ff2a6d]/10 border border-transparent hover:border-[#ff2a6d]/35 text-left cursor-pointer group';
 
-        // Tab-specific loaders
-        if (targetTab === 'tab-quests') {
-          this.renderAccountsVault();
-          this.loadQuests();
-        }
-        if (targetTab === 'tab-friends') this.loadFriends();
-        if (targetTab === 'tab-servers') this.loadServers();
-        if (targetTab === 'tab-security') {
-          this.renderAccountsVault();
-          this.loadSessions();
-          this.loadOAuth();
-        }
-        if (targetTab === 'tab-steam') {
-          this.loadSteamStatus();
-        }
-        if (targetTab === 'tab-admin') {
-          this.loadAdminOverview();
+    const MOBILE_TAB_ACTIVE = 'mobile-tab-btn active shrink-0 px-3 py-1.5 text-[11px] font-bold bg-[#fcee0a] text-[#05060b] border border-[#fcee0a] cp-chamfer-sm whitespace-nowrap cursor-pointer';
+    const MOBILE_TAB_ADMIN_ACTIVE = 'mobile-tab-btn active shrink-0 px-3 py-1.5 text-[11px] font-bold bg-[#ff2a6d] text-[#05060b] border border-[#ff2a6d] cp-chamfer-sm whitespace-nowrap cursor-pointer';
+    const MOBILE_TAB_IDLE = 'mobile-tab-btn shrink-0 px-3 py-1.5 text-[11px] font-bold bg-[#101726] text-[#8ea0be] border border-[#00f0ff]/25 cp-chamfer-sm whitespace-nowrap cursor-pointer';
+    const MOBILE_TAB_ADMIN_IDLE = 'mobile-tab-btn shrink-0 px-3 py-1.5 text-[11px] font-bold bg-[#ff2a6d]/15 text-[#ff84ab] border border-[#ff2a6d]/40 cp-chamfer-sm whitespace-nowrap cursor-pointer';
+
+    const activateMainTab = (targetTab) => {
+      if (!targetTab) return;
+
+      document.querySelectorAll('.tab-btn').forEach(b => {
+        const isHidden = b.classList.contains('hidden');
+        const isAdminBtn = b.dataset.tab === 'tab-admin';
+        const isTarget = b.dataset.tab === targetTab;
+        const cls = isTarget
+          ? (isAdminBtn ? DESKTOP_TAB_ADMIN_ACTIVE : DESKTOP_TAB_ACTIVE)
+          : (isAdminBtn ? DESKTOP_TAB_ADMIN_IDLE : DESKTOP_TAB_IDLE);
+        b.className = isHidden ? `${cls} hidden` : cls;
+      });
+
+      document.querySelectorAll('.mobile-tab-btn').forEach(m => {
+        const isHidden = m.classList.contains('hidden');
+        const isAdminBtn = m.dataset.mobileTab === 'tab-admin';
+        const isTarget = m.dataset.mobileTab === targetTab;
+        const cls = isTarget
+          ? (isAdminBtn ? MOBILE_TAB_ADMIN_ACTIVE : MOBILE_TAB_ACTIVE)
+          : (isAdminBtn ? MOBILE_TAB_ADMIN_IDLE : MOBILE_TAB_IDLE);
+        m.className = isHidden ? `${cls} hidden` : cls;
+        if (isTarget && !isHidden) {
+          m.scrollIntoView({ inline: 'center', block: 'nearest' });
         }
       });
+
+      document.querySelectorAll('.tab-content').forEach(c => c.classList.add('hidden'));
+      document.getElementById(targetTab)?.classList.remove('hidden');
+
+      // Tab-specific loaders
+      if (targetTab === 'tab-quests') {
+        this.renderAccountsVault();
+        this.loadQuests();
+      }
+      if (targetTab === 'tab-friends') this.loadFriends();
+      if (targetTab === 'tab-servers') this.loadServers();
+      if (targetTab === 'tab-security') {
+        this.renderAccountsVault();
+        this.loadSessions();
+        this.loadOAuth();
+      }
+      if (targetTab === 'tab-steam') {
+        this.loadSteamStatus();
+      }
+      if (targetTab === 'tab-admin') {
+        this.loadAdminOverview();
+      }
+    };
+
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => activateMainTab(btn.dataset.tab));
+    });
+
+    document.querySelectorAll('.mobile-tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => activateMainTab(btn.dataset.mobileTab));
     });
 
     // Subtabs for Badges
@@ -3763,9 +3842,9 @@ class App {
       btn.addEventListener('click', () => {
         const target = btn.dataset.subtab;
         document.querySelectorAll('.subtab-btn').forEach(b => {
-          b.className = 'subtab-btn px-3.5 py-1.5 rounded-lg bg-[#1e1f22] text-[#949ba4] hover:text-white text-xs font-bold transition-all';
+          b.className = 'subtab-btn px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all bg-[#070a12] text-[#8ea0be] hover:text-[#00f0ff] border border-[#00f0ff]/25 cp-chamfer-sm cursor-pointer';
         });
-        btn.className = 'subtab-btn active px-3.5 py-1.5 rounded-lg bg-[#5865f2] text-white text-xs font-bold transition-all';
+        btn.className = 'subtab-btn active px-4 py-2 text-xs font-bold uppercase tracking-wider transition-all cp-btn-yellow cp-chamfer-sm cursor-pointer';
 
         document.querySelectorAll('.subtab-content').forEach(c => c.classList.add('hidden'));
         document.getElementById(target)?.classList.remove('hidden');
@@ -3780,11 +3859,11 @@ class App {
     document.querySelectorAll('.diversity-target-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         document.querySelectorAll('.diversity-target-btn').forEach(b => {
-          b.className = 'diversity-target-btn bg-[#232428] hover:bg-[#383a40] text-xs px-3 py-1.5 rounded-lg border border-[#3f4147] transition-all font-mono';
+          b.className = 'diversity-target-btn bg-[#070a12] hover:bg-[#161f33] text-xs px-3 py-1.5 border border-[#00f0ff]/25 text-[#e4ecfa] transition-all font-mono cursor-pointer';
         });
-        btn.className = 'diversity-target-btn bg-[#5865f2] text-white text-xs px-3 py-1.5 rounded-lg border border-indigo-400 font-bold font-mono';
+        btn.className = 'diversity-target-btn cp-btn-yellow text-xs px-3 py-1.5 font-bold font-mono cursor-pointer';
         this.diversityTarget = parseInt(btn.dataset.target) || 100;
-        document.getElementById('btnStartDiversity').innerHTML = `<span>Bắt đầu Boost (${this.diversityTarget} Games)</span>`;
+        document.getElementById('btnStartDiversity').innerHTML = `<span>▶ Kích Hoạt Boost (${this.diversityTarget} Games)</span>`;
       });
     });
 
@@ -3795,9 +3874,9 @@ class App {
     document.querySelectorAll('.playtime-target-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         document.querySelectorAll('.playtime-target-btn').forEach(b => {
-          b.className = 'playtime-target-btn bg-[#232428] hover:bg-[#383a40] text-xs px-2.5 py-1.5 rounded-lg border border-[#3f4147] transition-all font-mono';
+          b.className = 'playtime-target-btn bg-[#070a12] hover:bg-[#161f33] text-xs px-2.5 py-1.5 border border-[#00f0ff]/25 text-[#e4ecfa] transition-all font-mono cursor-pointer';
         });
-        btn.className = 'playtime-target-btn bg-[#5865f2] text-white text-xs px-3 py-1.5 rounded-lg border border-indigo-400 font-bold font-mono';
+        btn.className = 'playtime-target-btn cp-btn-yellow text-xs px-3 py-1.5 font-bold font-mono cursor-pointer';
         this.targetPlaytimeHours = parseInt(btn.dataset.hours) || 5000;
         this.updatePlaytimeUI({ status: 'idle' });
       });
@@ -3933,9 +4012,9 @@ class App {
     document.querySelectorAll('.friend-filter-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         document.querySelectorAll('.friend-filter-btn').forEach(b => {
-          b.className = 'friend-filter-btn px-3 py-1 rounded text-[#949ba4] hover:text-white';
+          b.className = 'friend-filter-btn px-3.5 py-1.5 text-[#8ea0be] hover:text-[#00f0ff] border border-transparent hover:border-[#00f0ff]/30 cursor-pointer';
         });
-        btn.className = 'friend-filter-btn active px-3 py-1 rounded bg-[#5865f2] text-white font-bold';
+        btn.className = 'friend-filter-btn active px-3.5 py-1.5 cp-btn-yellow cp-chamfer-sm font-bold cursor-pointer';
         this.currentFriendFilter = btn.dataset.filter;
         this.renderFriendsTable();
       });
@@ -3962,8 +4041,8 @@ class App {
       this.autoScroll = !this.autoScroll;
       btnAutoScroll.textContent = `Auto-scroll: ${this.autoScroll ? 'ON' : 'OFF'}`;
       btnAutoScroll.className = this.autoScroll
-        ? 'bg-[#2b2d31] hover:bg-[#383a40] text-emerald-400 px-2.5 py-1 rounded-lg border border-[#3f4147] font-mono'
-        : 'bg-[#2b2d31] hover:bg-[#383a40] text-[#949ba4] px-2.5 py-1 rounded-lg border border-[#3f4147] font-mono';
+        ? 'bg-[#101726] hover:bg-[#161f33] text-[#05ffa1] px-2.5 py-1 border border-[#05ffa1]/35 font-mono cursor-pointer'
+        : 'bg-[#101726] hover:bg-[#161f33] text-[#8ea0be] px-2.5 py-1 border border-[#00f0ff]/25 font-mono cursor-pointer';
     });
 
     // Token Modal Controls
@@ -4010,10 +4089,16 @@ class App {
 
       const toast = document.createElement('div');
       const bgColors = {
-        success: 'bg-[#1e1f22]/95 border-emerald-500/60 text-emerald-200 shadow-emerald-500/10',
-        error: 'bg-[#1e1f22]/95 border-rose-500/60 text-rose-200 shadow-rose-500/10',
-        warn: 'bg-[#1e1f22]/95 border-amber-500/60 text-amber-200 shadow-amber-500/10',
-        info: 'bg-[#1e1f22]/95 border-indigo-500/60 text-indigo-200 shadow-indigo-500/10'
+        success: 'bg-[#09121b]/95 border-[#05ffa1]/65 text-[#c8fff0] shadow-[0_0_24px_rgba(5,255,161,0.16)]',
+        error: 'bg-[#140910]/95 border-[#ff2a6d]/65 text-[#ffd4e0] shadow-[0_0_24px_rgba(255,42,109,0.2)]',
+        warn: 'bg-[#141108]/95 border-[#fcee0a]/65 text-[#fff9b8] shadow-[0_0_24px_rgba(252,238,10,0.16)]',
+        info: 'bg-[#08121d]/95 border-[#00f0ff]/65 text-[#c8fbff] shadow-[0_0_24px_rgba(0,240,255,0.18)]'
+      };
+      const iconBadges = {
+        success: 'bg-[#05ffa1]/15 text-[#05ffa1] border-[#05ffa1]/50',
+        error: 'bg-[#ff2a6d]/15 text-[#ff2a6d] border-[#ff2a6d]/50',
+        warn: 'bg-[#fcee0a]/15 text-[#fcee0a] border-[#fcee0a]/50',
+        info: 'bg-[#00f0ff]/15 text-[#00f0ff] border-[#00f0ff]/50'
       };
       const icons = {
         success: '✓',
@@ -4023,11 +4108,12 @@ class App {
       };
 
       const colorClass = bgColors[type] || bgColors.info;
+      const badgeClass = iconBadges[type] || iconBadges.info;
       const icon = icons[type] || icons.info;
 
-      toast.className = `pointer-events-auto flex items-center space-x-3 p-3.5 rounded-xl border-2 backdrop-blur-md shadow-2xl text-xs font-semibold transition-all duration-300 transform translate-y-3 opacity-0 ${colorClass}`;
+      toast.className = `cp-chamfer-sm pointer-events-auto flex items-center space-x-3 p-3.5 border backdrop-blur-md text-xs font-medium transition-all duration-300 transform translate-y-3 opacity-0 ${colorClass}`;
       toast.innerHTML = `
-        <span class="w-6 h-6 rounded-lg flex items-center justify-center font-bold text-xs bg-white/10 shrink-0">${icon}</span>
+        <span class="cp-chamfer-sm w-6 h-6 border flex items-center justify-center font-bold text-xs shrink-0 font-mono ${badgeClass}">${icon}</span>
         <span class="flex-1 leading-snug break-words">${this.escapeHtml(message)}</span>
       `;
 
@@ -4110,14 +4196,14 @@ class App {
       if (data.isLoggedOn) {
         if (data.isBlockedByLocal) {
           if (liveBadge) {
-            liveBadge.className = 'bg-amber-500/10 text-amber-400 border border-amber-500/20 text-xs px-2.5 py-0.5 rounded-full font-mono';
+            liveBadge.className = 'cp-chamfer-sm bg-[#fcee0a]/12 text-[#fcee0a] border border-[#fcee0a]/45 text-xs px-2.5 py-0.5 font-mono whitespace-nowrap';
             liveBadge.textContent = 'Tạm dừng: Nhường quyền PC';
           }
           if (statusText) statusText.textContent = 'Đang nhường quyền chơi PC';
           if (subStatus) subStatus.textContent = 'Tự động tiếp tục sau khi thoát game';
         } else {
           if (liveBadge) {
-            liveBadge.className = 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-xs px-2.5 py-0.5 rounded-full font-mono';
+            liveBadge.className = 'cp-chamfer-sm bg-[#05ffa1]/12 text-[#05ffa1] border border-[#05ffa1]/45 text-xs px-2.5 py-0.5 font-mono whitespace-nowrap';
             liveBadge.textContent = 'Đang cày 32/32 game 24/7';
           }
           if (statusText) statusText.textContent = 'Đang vận hành 32 game Steam';
@@ -4125,21 +4211,21 @@ class App {
         }
       } else if (data.steamGuardWaiting) {
         if (liveBadge) {
-          liveBadge.className = 'bg-amber-500/10 text-amber-400 border border-amber-500/20 text-xs px-2.5 py-0.5 rounded-full font-mono animate-pulse';
+          liveBadge.className = 'cp-chamfer-sm bg-[#fcee0a]/15 text-[#fcee0a] border border-[#fcee0a]/50 text-xs px-2.5 py-0.5 font-mono animate-pulse whitespace-nowrap';
           liveBadge.textContent = 'Chờ mã Steam Guard';
         }
         if (statusText) statusText.textContent = 'Yêu cầu mã 2FA Steam Guard';
         if (subStatus) subStatus.textContent = 'Nhập mã ở banner phía trên';
       } else if (data.configured) {
         if (liveBadge) {
-          liveBadge.className = 'bg-blue-500/10 text-blue-400 border border-blue-500/20 text-xs px-2.5 py-0.5 rounded-full font-mono';
+          liveBadge.className = 'cp-chamfer-sm bg-[#00f0ff]/12 text-[#00f0ff] border border-[#00f0ff]/45 text-xs px-2.5 py-0.5 font-mono whitespace-nowrap';
           liveBadge.textContent = 'Đang kết nối Steam...';
         }
         if (statusText) statusText.textContent = data.statusText || 'Đang kết nối';
         if (subStatus) subStatus.textContent = 'Kết nối mạng lưới Steam Network';
       } else {
         if (liveBadge) {
-          liveBadge.className = 'bg-rose-500/10 text-rose-400 border border-rose-500/20 text-xs px-2.5 py-0.5 rounded-full font-mono';
+          liveBadge.className = 'cp-chamfer-sm bg-[#ff2a6d]/12 text-[#ff84ab] border border-[#ff2a6d]/45 text-xs px-2.5 py-0.5 font-mono whitespace-nowrap';
           liveBadge.textContent = 'Chưa cấu hình tài khoản';
         }
         if (statusText) statusText.textContent = 'Chưa đăng nhập Steam';
@@ -4181,16 +4267,16 @@ class App {
         const gameHours = (data.uptimeHours || 0).toFixed(2);
         gamesList.innerHTML = data.games.map((g, idx) => {
           return `
-            <div class="bg-[#1e1f22] p-2.5 rounded-xl border border-[#3f4147] flex flex-col justify-between space-y-1.5 hover:border-emerald-500/40 transition-all">
+            <div class="cp-card bg-[#070a12] p-2.5 border border-[#00f0ff]/20 flex flex-col justify-between space-y-1.5 hover:border-[#05ffa1]/55 transition-all">
               <div class="flex items-center justify-between">
-                <span class="text-[10px] font-mono text-[#949ba4]">#${idx + 1}</span>
-                <span class="bg-emerald-500/20 text-emerald-300 text-[9px] font-mono px-1.5 py-0.5 rounded border border-emerald-500/30 font-bold">+${gameHours}h</span>
+                <span class="text-[10px] font-mono cp-tabular text-[#8ea0be]">#${idx + 1}</span>
+                <span class="cp-chamfer-sm bg-[#05ffa1]/12 text-[#05ffa1] text-[9px] font-mono cp-tabular px-1.5 py-0.5 border border-[#05ffa1]/35 font-bold whitespace-nowrap">+${gameHours}h</span>
               </div>
-              <div class="text-xs font-bold text-white truncate" title="${g.name}">${g.name}</div>
-              <div class="flex items-center justify-between text-[10px] font-mono">
-                <span class="text-[#949ba4]">ID: ${g.appId}</span>
-                <span class="text-emerald-400 flex items-center space-x-1">
-                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+              <div class="text-xs font-bold text-[#f8fbff] truncate" title="${this.escapeHtml(g.name)}">${this.escapeHtml(g.name)}</div>
+              <div class="flex items-center justify-between text-[10px] font-mono cp-tabular">
+                <span class="text-[#627392]">ID: ${g.appId}</span>
+                <span class="text-[#05ffa1] flex items-center space-x-1">
+                  <span class="w-1.5 h-1.5 rounded-full bg-[#05ffa1] animate-pulse"></span>
                   <span>+1h/h</span>
                 </span>
               </div>
@@ -4207,11 +4293,11 @@ class App {
 
       if (toggleBtn && toggleIcon && toggleText) {
         if (data.isRunning) {
-          toggleBtn.className = 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 text-xs px-4 py-2 rounded-xl font-bold font-mono transition-all flex items-center space-x-1.5 cursor-pointer shadow-md';
+          toggleBtn.className = 'cp-btn-crimson cp-chamfer-sm text-xs px-4 py-2 font-bold font-mono transition-all flex items-center space-x-1.5 cursor-pointer';
           toggleIcon.textContent = '⏹';
           toggleText.textContent = 'Tắt Bot (Dừng Cày)';
         } else {
-          toggleBtn.className = 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-xs px-4 py-2 rounded-xl font-bold font-mono transition-all flex items-center space-x-1.5 cursor-pointer shadow-md';
+          toggleBtn.className = 'cp-btn-emerald cp-chamfer-sm text-xs px-4 py-2 font-bold font-mono transition-all flex items-center space-x-1.5 cursor-pointer';
           toggleIcon.textContent = '▶';
           toggleText.textContent = 'Bật Bot (Cày 32 Game)';
         }
@@ -4338,36 +4424,38 @@ class App {
     if (badge) badge.textContent = accounts.length + ' tài khoản trong Vault';
 
     if (!accounts || accounts.length === 0) {
-      container.innerHTML = '<div class="col-span-full text-center py-6 text-xs text-[#949ba4]">Chưa có tài khoản nào được lưu. Đăng nhập để tự động lưu vào Vault.</div>';
+      container.innerHTML = '<div class="col-span-full text-center py-6 text-xs text-[#8ea0be] font-mono">// CHƯA CÓ TÀI KHOẢN STEAM TRONG VAULT. ĐĂNG NHẬP ĐỂ TỰ ĐỘNG LƯU.</div>';
       return;
     }
 
     container.innerHTML = accounts.map(a => {
       const isActive = Boolean(a.isActive);
+      const safeUser = this.escapeHtml(a.username || 'steam');
+      const safeId = this.escapeHtml(a.id || '');
       return `
-        <div class="bg-[#1e1f22] p-4 rounded-xl border ${isActive ? 'border-emerald-500/50 bg-emerald-500/[0.03]' : 'border-[#3f4147]'} flex flex-col justify-between space-y-3 shadow-md">
+        <div class="cp-card bg-[#070a12] p-4 border ${isActive ? 'border-[#05ffa1]/65 bg-[#05ffa1]/[0.04]' : 'border-[#00f0ff]/22'} flex flex-col justify-between space-y-3">
           <div class="flex items-center justify-between">
-            <div class="flex items-center space-x-2.5">
-              <div class="w-8 h-8 rounded-full bg-gradient-to-tr from-indigo-500 to-purple-600 flex items-center justify-center text-white font-bold text-xs uppercase shadow">
-                ${a.username ? a.username.charAt(0) : 'S'}
+            <div class="flex items-center space-x-2.5 min-w-0">
+              <div class="cp-chamfer-sm w-8 h-8 bg-[#00f0ff]/15 border border-[#00f0ff]/45 flex items-center justify-center text-[#00f0ff] font-bold font-mono text-xs uppercase shrink-0">
+                ${safeUser.charAt(0)}
               </div>
-              <div class="leading-tight">
-                <div class="text-xs font-bold text-white flex items-center space-x-1.5">
-                  <span>@${a.username}</span>
-                  ${isActive ? '<span class="bg-emerald-500/20 text-emerald-300 text-[9px] font-mono px-1.5 py-0.5 rounded border border-emerald-500/30">Đang Cày</span>' : ''}
+              <div class="leading-tight min-w-0">
+                <div class="text-xs font-bold text-[#f8fbff] flex items-center space-x-1.5 flex-wrap">
+                  <span class="truncate">@${safeUser}</span>
+                  ${isActive ? '<span class="cp-chamfer-sm bg-[#05ffa1]/15 text-[#05ffa1] text-[9px] font-mono px-1.5 py-0.5 border border-[#05ffa1]/40 uppercase whitespace-nowrap">ACTIVE</span>' : ''}
                 </div>
-                <div class="text-[10px] text-[#949ba4] font-mono">${a.steamId64 ? 'SteamID: ' + a.steamId64 : 'Đã lưu mật khẩu'}</div>
+                <div class="text-[10px] text-[#8ea0be] font-mono cp-tabular truncate">${a.steamId64 ? 'SteamID: ' + this.escapeHtml(String(a.steamId64)) : 'Đã lưu mật khẩu'}</div>
               </div>
             </div>
-            ${isActive ? '<span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>' : ''}
+            ${isActive ? '<span class="w-2.5 h-2.5 rounded-full bg-[#05ffa1] animate-pulse shrink-0"></span>' : ''}
           </div>
 
-          <div class="flex items-center justify-between pt-1 border-t border-white/[0.05]">
+          <div class="flex items-center justify-between pt-2 border-t border-[#00f0ff]/15">
             ${isActive ? 
-              '<span class="text-[10px] text-emerald-400 font-mono">Phiên đang hoạt động</span>' : 
-              `<button onclick="window.switchSteamAccount('${a.id}')" class="bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-300 text-[11px] px-3 py-1 rounded-lg border border-indigo-500/40 font-mono transition-all cursor-pointer">⚡ Chuyển Sang</button>`
+              '<span class="text-[10px] text-[#05ffa1] font-mono uppercase tracking-wider">Phiên đang hoạt động</span>' : 
+              `<button onclick="window.switchSteamAccount('${safeId}')" class="cp-btn-cyan cp-chamfer-sm text-[11px] px-3 py-1 font-mono transition-all cursor-pointer">⚡ Chuyển Sang</button>`
             }
-            <button onclick="window.deleteSteamAccount('${a.id}')" class="text-[10px] text-rose-400 hover:text-rose-300 px-2 py-1 rounded font-mono hover:bg-rose-500/10 transition-all cursor-pointer" title="Xóa khỏi danh sách">Xóa</button>
+            <button onclick="window.deleteSteamAccount('${safeId}')" class="text-[10px] text-[#ff84ab] hover:text-[#ff2a6d] px-2 py-1 font-mono hover:bg-[#ff2a6d]/12 border border-transparent hover:border-[#ff2a6d]/35 transition-all cursor-pointer" title="Xóa khỏi danh sách">Xóa</button>
           </div>
         </div>
       `;
@@ -4422,7 +4510,7 @@ class App {
     if (btn) btn.disabled = true;
     if (statusBadge) {
       statusBadge.textContent = 'Đang kết nối Steam Network để tạo mã QR...';
-      statusBadge.className = 'text-xs font-bold font-mono text-indigo-400';
+      statusBadge.className = 'text-xs font-bold font-mono text-[#00f0ff]';
     }
     if (overlay) overlay.classList.add('hidden');
 
@@ -4441,7 +4529,7 @@ class App {
       if (qrImg) qrImg.src = result.qrStatus.qrDataUrl;
       if (statusBadge) {
         statusBadge.textContent = 'Mã QR đã sẵn sàng! Vui lòng quét bằng Steam Mobile App.';
-        statusBadge.className = 'text-xs font-bold font-mono text-indigo-400';
+        statusBadge.className = 'text-xs font-bold font-mono text-[#00f0ff]';
       }
 
       if (btn) btn.disabled = false;
@@ -4470,13 +4558,13 @@ class App {
       if (qrStatus.state === 'waiting_for_scan') {
         if (statusBadge) {
           statusBadge.textContent = 'Đang chờ bạn quét mã QR...';
-          statusBadge.className = 'text-xs font-bold font-mono text-indigo-400';
+          statusBadge.className = 'text-xs font-bold font-mono text-[#00f0ff]';
         }
         if (overlay) overlay.classList.add('hidden');
       } else if (qrStatus.state === 'scanned') {
         if (statusBadge) {
           statusBadge.textContent = 'Đã quét mã! Vui lòng bấm Xác nhận (Sign In) trên điện thoại.';
-          statusBadge.className = 'text-xs font-bold font-mono text-amber-400 animate-pulse';
+          statusBadge.className = 'text-xs font-bold font-mono text-[#fcee0a] animate-pulse';
         }
         if (overlay) {
           overlay.classList.remove('hidden');
@@ -4489,7 +4577,7 @@ class App {
 
         if (statusBadge) {
           statusBadge.textContent = 'Đăng nhập thành công! Đang kích hoạt cày 32 game...';
-          statusBadge.className = 'text-xs font-bold font-mono text-emerald-400';
+          statusBadge.className = 'text-xs font-bold font-mono text-[#05ffa1]';
         }
         if (overlay) {
           overlay.classList.remove('hidden');
@@ -4508,7 +4596,7 @@ class App {
 
         if (statusBadge) {
           statusBadge.textContent = qrStatus.message || 'Mã QR đã hết hạn.';
-          statusBadge.className = 'text-xs font-bold font-mono text-rose-400';
+          statusBadge.className = 'text-xs font-bold font-mono text-[#ff84ab]';
         }
         if (overlay) {
           overlay.classList.remove('hidden');
@@ -4572,7 +4660,7 @@ class App {
       if (data.storageMode === 'postgres') {
         if (dbBadge) {
           dbBadge.textContent = 'PostgreSQL Cloud DB (Hoạt động)';
-          dbBadge.className = 'text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
+          dbBadge.className = 'cp-chamfer-sm text-[11px] font-mono px-2.5 py-0.5 bg-[#05ffa1]/15 text-[#05ffa1] border border-[#05ffa1]/45 whitespace-nowrap';
         }
         if (dbDesc) {
           dbDesc.textContent = 'Dữ liệu tài khoản Web, Token Discord & Steam được đồng bộ trực tiếp vào PostgreSQL — an toàn tuyệt đối qua mọi lần Render cập nhật code.';
@@ -4580,10 +4668,10 @@ class App {
       } else {
         if (dbBadge) {
           dbBadge.textContent = 'Local JSON Vault (Cảnh báo Render Free)';
-          dbBadge.className = 'text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30';
+          dbBadge.className = 'cp-chamfer-sm text-[11px] font-mono px-2.5 py-0.5 bg-[#fcee0a]/15 text-[#fcee0a] border border-[#fcee0a]/45 whitespace-nowrap';
         }
         if (dbDesc) {
-          dbDesc.innerHTML = 'Đang lưu trên file JSON cục bộ (<code>data/web_database.json</code>). Nếu chạy trên Render Free, hãy gắn biến môi trường <code>DATABASE_URL</code> (PostgreSQL) hoặc dùng nút <strong>Tải File Sao Lưu (.JSON)</strong> bên dưới trước khi deploy bản mới.' + (data.pgError ? ` <span class="text-rose-400 font-mono block mt-1">Lỗi PG: ${this.escapeHtml(data.pgError)}</span>` : '');
+          dbDesc.innerHTML = 'Đang lưu trên file JSON cục bộ (<code>data/web_database.json</code>). Nếu chạy trên Render Free, hãy gắn biến môi trường <code>DATABASE_URL</code> (PostgreSQL) hoặc dùng nút <strong>Tải File Sao Lưu (.JSON)</strong> bên dưới trước khi deploy bản mới.' + (data.pgError ? ` <span class="text-[#ff84ab] font-mono block mt-1">Lỗi PG: ${this.escapeHtml(data.pgError)}</span>` : '');
         }
       }
 
@@ -4662,37 +4750,37 @@ class App {
     if (!tbody) return;
 
     if (!users.length) {
-      tbody.innerHTML = `<tr><td colspan="5" class="p-6 text-center text-[#949ba4]">Chưa có người dùng nào.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5" class="p-6 text-center text-[#8ea0be] font-mono">// CHƯA CÓ NGƯỜI DÙNG NÀO.</td></tr>`;
       return;
     }
 
     tbody.innerHTML = users.map(u => {
       const isSelf = this.webUser && u.id === this.webUser.id;
       const roleBadge = u.role === 'admin'
-        ? `<span class="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30 font-mono text-[10px] font-bold">ADMIN</span>`
-        : `<span class="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-mono text-[10px] font-bold">USER</span>`;
+        ? `<span class="cp-chamfer-sm px-2 py-0.5 bg-[#ff2a6d]/18 text-[#ff84ab] border border-[#ff2a6d]/45 font-mono text-[10px] font-bold uppercase whitespace-nowrap">ADMIN</span>`
+        : `<span class="cp-chamfer-sm px-2 py-0.5 bg-[#00f0ff]/12 text-[#00f0ff] border border-[#00f0ff]/40 font-mono text-[10px] font-bold uppercase whitespace-nowrap">USER</span>`;
       const statusHtml = u.disabled
-        ? `<span class="text-rose-400 font-mono">🔒 Đã khóa</span>`
-        : `<span class="${u.isPlayingAfk ? 'text-emerald-400 font-bold' : 'text-[#949ba4]'} font-mono">${u.isPlayingAfk ? '🟢 Đang cày AFK' : '⚪ Rảnh'}</span>`;
+        ? `<span class="text-[#ff84ab] font-mono">🔒 Đã khóa</span>`
+        : `<span class="${u.isPlayingAfk ? 'text-[#05ffa1] font-bold' : 'text-[#8ea0be]'} font-mono">${u.isPlayingAfk ? '🟢 Đang cày AFK' : '⚪ Rảnh'}</span>`;
       const discordInfo = u.discordCount > 0
-        ? `<span class="text-emerald-300 font-mono font-bold">${u.discordCount} token</span> <span class="text-[#949ba4] text-[10px]">(${this.escapeHtml(u.activeDiscordUsername || '')})</span>`
-        : `<span class="text-[#949ba4]">Chưa dán token</span>`;
+        ? `<span class="text-[#05ffa1] font-mono cp-tabular font-bold">${u.discordCount} token</span> <span class="text-[#8ea0be] text-[10px]">(${this.escapeHtml(u.activeDiscordUsername || '')})</span>`
+        : `<span class="text-[#627392] font-mono">Chưa dán token</span>`;
 
       return `
-        <tr class="hover:bg-[#1e1f22]/60 transition-colors">
+        <tr class="hover:bg-[#101726]/80 transition-colors border-b border-[#00f0ff]/10">
           <td class="px-4 py-3">
-            <div class="font-bold text-white">${this.escapeHtml(u.displayName || u.username)} ${isSelf ? '<span class="text-[10px] text-emerald-400">(Bạn)</span>' : ''}</div>
-            <div class="text-[11px] text-[#949ba4] font-mono">@${this.escapeHtml(u.username)}</div>
+            <div class="font-bold text-[#f8fbff]">${this.escapeHtml(u.displayName || u.username)} ${isSelf ? '<span class="text-[10px] font-mono text-[#05ffa1]">[YOU]</span>' : ''}</div>
+            <div class="text-[11px] text-[#8ea0be] font-mono">@${this.escapeHtml(u.username)}</div>
           </td>
           <td class="px-4 py-3">${roleBadge}</td>
           <td class="px-4 py-3">${discordInfo}</td>
           <td class="px-4 py-3">${statusHtml}</td>
           <td class="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
-            <button onclick="window.discordApp?.adminResetPass('${u.id}', '${this.escapeHtml(u.username)}')" class="px-2.5 py-1 rounded-lg bg-[#313338] hover:bg-[#383a40] text-amber-300 border border-[#3f4147] text-[11px] cursor-pointer">Đổi MK</button>
+            <button onclick="window.discordApp?.adminResetPass('${u.id}', '${this.escapeHtml(u.username)}')" class="cp-chamfer-sm px-2.5 py-1 bg-[#101726] hover:bg-[#161f33] text-[#fcee0a] border border-[#fcee0a]/35 font-mono text-[11px] cursor-pointer">Đổi MK</button>
             ${!isSelf ? `
-              <button onclick="window.discordApp?.adminToggleRole('${u.id}', '${u.role === 'admin' ? 'user' : 'admin'}')" class="px-2.5 py-1 rounded-lg bg-[#313338] hover:bg-[#383a40] text-indigo-300 border border-[#3f4147] text-[11px] cursor-pointer">${u.role === 'admin' ? 'Hạ User' : 'Lên Admin'}</button>
-              <button onclick="window.discordApp?.adminToggleDisable('${u.id}', ${!u.disabled})" class="px-2.5 py-1 rounded-lg bg-[#313338] hover:bg-[#383a40] ${u.disabled ? 'text-emerald-400' : 'text-amber-400'} border border-[#3f4147] text-[11px] cursor-pointer">${u.disabled ? 'Mở Khóa' : 'Khóa'}</button>
-              <button onclick="window.discordApp?.adminDeleteUser('${u.id}', '${this.escapeHtml(u.username)}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[11px] cursor-pointer">Xóa</button>
+              <button onclick="window.discordApp?.adminToggleRole('${u.id}', '${u.role === 'admin' ? 'user' : 'admin'}')" class="cp-chamfer-sm px-2.5 py-1 bg-[#101726] hover:bg-[#161f33] text-[#00f0ff] border border-[#00f0ff]/35 font-mono text-[11px] cursor-pointer">${u.role === 'admin' ? 'Hạ User' : 'Lên Admin'}</button>
+              <button onclick="window.discordApp?.adminToggleDisable('${u.id}', ${!u.disabled})" class="cp-chamfer-sm px-2.5 py-1 bg-[#101726] hover:bg-[#161f33] ${u.disabled ? 'text-[#05ffa1] border-[#05ffa1]/35' : 'text-[#ffae00] border-[#ffae00]/35'} border font-mono text-[11px] cursor-pointer">${u.disabled ? 'Mở Khóa' : 'Khóa'}</button>
+              <button onclick="window.discordApp?.adminDeleteUser('${u.id}', '${this.escapeHtml(u.username)}')" class="cp-btn-crimson cp-chamfer-sm px-2.5 py-1 font-mono text-[11px] cursor-pointer">Xóa</button>
             ` : ''}
           </td>
         </tr>

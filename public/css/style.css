@@ -1,83 +1,348 @@
-/* Discord Dark Theme & Custom Dashboard Styles */
+/* Cyberpunk 2077 // Night City Netrunner HUD Design System */
 :root {
-  --bg-primary: #1e1f22;
-  --bg-secondary: #2b2d31;
-  --bg-tertiary: #313338;
-  --bg-hover: #383a40;
-  --bg-card: #232428;
-  --accent: #5865f2;
-  --accent-hover: #4752c4;
-  --success: #23a55a;
-  --success-bg: rgba(35, 165, 90, 0.15);
-  --warning: #f0b232;
-  --warning-bg: rgba(240, 178, 50, 0.15);
-  --danger: #f23f43;
-  --danger-bg: rgba(242, 63, 67, 0.15);
-  --info: #00a8fc;
-  --info-bg: rgba(0, 168, 252, 0.15);
-  --text-normal: #dbdee1;
-  --text-muted: #949ba4;
-  --text-white: #f2f3f5;
-  --border: #3f4147;
-  --code-bg: #111214;
+  --cp-void: #05060b;
+  --cp-bg-1: #0b0f19;
+  --cp-bg-2: #101726;
+  --cp-bg-3: #161f33;
+  --cp-bg-hover: #1d2942;
+
+  --cp-yellow: #fcee0a;
+  --cp-yellow-soft: rgba(252, 238, 10, 0.14);
+  --cp-cyan: #00f0ff;
+  --cp-cyan-soft: rgba(0, 240, 255, 0.14);
+  --cp-crimson: #ff2a6d;
+  --cp-crimson-soft: rgba(255, 42, 109, 0.15);
+  --cp-emerald: #05ffa1;
+  --cp-emerald-soft: rgba(5, 255, 161, 0.14);
+  --cp-amber: #ffae00;
+  --cp-amber-soft: rgba(255, 174, 0, 0.15);
+  --cp-purple: #b86bff;
+
+  --cp-text: #e4ecfa;
+  --cp-text-bright: #f8fbff;
+  --cp-text-muted: #8ea0be;
+
+  --cp-border: rgba(0, 240, 255, 0.24);
+  --cp-border-subtle: rgba(142, 160, 190, 0.2);
+  --cp-code-bg: #04060c;
+
+  --font-hud: 'Chakra Petch', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Consolas', 'Courier New', monospace;
 }
 
 * {
   box-sizing: border-box;
-  margin: 0;
-  padding: 0;
+}
+
+html {
+  scroll-behavior: smooth;
+  color-scheme: dark;
 }
 
 body {
-  font-family: 'gg sans', 'Noto Sans', 'Segoe UI', Helvetica, Arial, sans-serif;
-  background-color: var(--bg-primary);
-  color: var(--text-normal);
+  font-family: var(--font-hud);
+  background-color: var(--cp-void);
+  color: var(--cp-text);
   line-height: 1.5;
   overflow-x: hidden;
+  position: relative;
 }
 
-/* Custom Scrollbar */
+/* Tactical Night City Grid & Subtle Radial Neon Aura */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  background-color: var(--cp-void);
+  background-image:
+    radial-gradient(ellipse 75% 45% at 15% 0%, rgba(0, 240, 255, 0.08), transparent 65%),
+    radial-gradient(ellipse 65% 45% at 88% 8%, rgba(252, 238, 10, 0.065), transparent 60%),
+    radial-gradient(ellipse 55% 40% at 50% 100%, rgba(255, 42, 109, 0.055), transparent 70%),
+    linear-gradient(to right, rgba(0, 240, 255, 0.032) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(0, 240, 255, 0.032) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 44px 44px, 44px 44px;
+}
+
+/* Ultra-subtle CRT Scanline Overlay (zero readability impact, disabled in LITE mode) */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  pointer-events: none;
+  opacity: 0.035;
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 2px,
+    rgba(0, 240, 255, 0.45) 3px,
+    transparent 4px
+  );
+}
+
+body.cp-fx-lite::after {
+  display: none;
+}
+
+body.cp-fx-lite *,
+body.cp-fx-lite *::before,
+body.cp-fx-lite *::after {
+  animation-duration: 0.001ms !important;
+}
+
+/* Visible Keyboard Accessibility Focus */
+*:focus-visible {
+  outline: 2px solid var(--cp-yellow);
+  outline-offset: 2px;
+}
+
+/* Typography Utilities */
+.font-hud {
+  font-family: var(--font-hud);
+}
+
+.font-mono,
+code,
+pre {
+  font-family: var(--font-mono);
+}
+
+.cp-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Neon Scrollbar */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 ::-webkit-scrollbar-track {
-  background: var(--bg-primary);
+  background: #060810;
 }
 ::-webkit-scrollbar-thumb {
-  background: #1a1b1e;
-  border-radius: 4px;
+  background: rgba(0, 240, 255, 0.28);
+  border: 1px solid rgba(0, 240, 255, 0.15);
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #35363c;
+  background: rgba(252, 238, 10, 0.55);
 }
 
-/* Utilities */
-.bg-discord-darker { background-color: var(--bg-primary); }
-.bg-discord-card { background-color: var(--bg-secondary); }
-.bg-discord-inner { background-color: var(--bg-tertiary); }
-.bg-discord-deep { background-color: var(--code-bg); }
-.text-blurple { color: var(--accent); }
-.bg-blurple { background-color: var(--accent); }
-.hover-bg-blurple:hover { background-color: var(--accent-hover); }
-
-/* Glowing effects */
-.glow-blurple {
-  box-shadow: 0 0 15px rgba(88, 101, 242, 0.35);
-}
-.glow-green {
-  box-shadow: 0 0 15px rgba(35, 165, 90, 0.35);
+/* Chamfered Cyberpunk Geometry (use on cards, buttons, modals without overflowing popovers) */
+.cp-chamfer {
+  clip-path: polygon(
+    0 0,
+    calc(100% - 14px) 0,
+    100% 14px,
+    100% 100%,
+    14px 100%,
+    0 calc(100% - 14px)
+  );
 }
 
-/* Progress bar animation */
-.progress-fill {
-  transition: width 0.4s cubic-bezier(0.4, 0, 0.2, 1);
-  background: linear-gradient(90deg, #5865f2 0%, #00a8fc 50%, #57f287 100%);
+.cp-chamfer-sm {
+  clip-path: polygon(
+    0 0,
+    calc(100% - 9px) 0,
+    100% 9px,
+    100% 100%,
+    9px 100%,
+    0 calc(100% - 9px)
+  );
+}
+
+/* HUD Surfaces */
+.cp-panel {
+  background: linear-gradient(165deg, rgba(16, 23, 38, 0.96) 0%, rgba(11, 15, 25, 0.98) 100%);
+  border: 1px solid var(--cp-border);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(0, 240, 255, 0.12);
+  position: relative;
+}
+
+.cp-card {
+  background: rgba(16, 23, 38, 0.88);
+  border: 1px solid rgba(0, 240, 255, 0.2);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  position: relative;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+}
+
+.cp-card:hover {
+  border-color: rgba(0, 240, 255, 0.48);
+  box-shadow: 0 10px 28px rgba(0, 240, 255, 0.08);
+}
+
+.cp-module-banner {
+  background: linear-gradient(120deg, rgba(16, 23, 38, 0.96) 0%, rgba(11, 15, 25, 0.98) 65%, rgba(0, 240, 255, 0.06) 100%);
+  border: 1px solid rgba(0, 240, 255, 0.28);
+  border-left: 4px solid var(--cp-yellow);
+  box-shadow: inset 0 1px 0 rgba(252, 238, 10, 0.14);
+}
+
+/* HUD Targeting Corner Brackets */
+.cp-reticle {
+  position: relative;
+}
+.cp-reticle::before,
+.cp-reticle::after {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+}
+.cp-reticle::before {
+  top: -1px;
+  left: -1px;
+  border-top: 2px solid var(--cp-yellow);
+  border-left: 2px solid var(--cp-yellow);
+}
+.cp-reticle::after {
+  bottom: -1px;
+  right: -1px;
+  border-bottom: 2px solid var(--cp-cyan);
+  border-right: 2px solid var(--cp-cyan);
+}
+
+/* Signature Hazard Stripe Accent (for Overclock / Turbo Panels) */
+.cp-hazard-bar {
+  height: 5px;
+  background: repeating-linear-gradient(
+    -45deg,
+    #fcee0a 0px,
+    #fcee0a 10px,
+    #05060b 10px,
+    #05060b 20px
+  );
+  opacity: 0.92;
+}
+
+/* Action Buttons */
+.cp-btn-yellow {
+  background: linear-gradient(135deg, #fcee0a 0%, #f5d300 100%);
+  color: #05060b;
+  font-weight: 700;
+  border: 1px solid #fff675;
+  box-shadow: 0 0 18px rgba(252, 238, 10, 0.24);
+  transition: transform 0.15s ease, box-shadow 0.2s ease, filter 0.15s ease;
+}
+.cp-btn-yellow:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow: 0 0 24px rgba(252, 238, 10, 0.45);
+  transform: translateY(-1px);
+}
+.cp-btn-yellow:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.cp-btn-cyan {
+  background: rgba(0, 240, 255, 0.12);
+  color: #8bf9ff;
+  font-weight: 700;
+  border: 1px solid rgba(0, 240, 255, 0.45);
+  box-shadow: 0 0 14px rgba(0, 240, 255, 0.12);
+  transition: background-color 0.15s ease, box-shadow 0.2s ease, color 0.15s ease, transform 0.15s ease;
+}
+.cp-btn-cyan:hover:not(:disabled) {
+  background: rgba(0, 240, 255, 0.22);
+  color: #ffffff;
+  box-shadow: 0 0 20px rgba(0, 240, 255, 0.3);
+  transform: translateY(-1px);
+}
+.cp-btn-cyan:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.cp-btn-crimson {
+  background: linear-gradient(135deg, #ff2a6d 0%, #d91656 100%);
+  color: #ffffff;
+  font-weight: 700;
+  border: 1px solid rgba(255, 128, 170, 0.55);
+  box-shadow: 0 0 16px rgba(255, 42, 109, 0.28);
+  transition: filter 0.15s ease, box-shadow 0.2s ease, transform 0.15s ease;
+}
+.cp-btn-crimson:hover:not(:disabled) {
+  filter: brightness(1.1);
+  box-shadow: 0 0 24px rgba(255, 42, 109, 0.48);
+  transform: translateY(-1px);
+}
+.cp-btn-crimson:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.cp-btn-emerald {
+  background: linear-gradient(135deg, #05ffa1 0%, #00d182 100%);
+  color: #04120c;
+  font-weight: 700;
+  border: 1px solid rgba(133, 255, 206, 0.65);
+  box-shadow: 0 0 18px rgba(5, 255, 161, 0.24);
+  transition: filter 0.15s ease, box-shadow 0.2s ease, transform 0.15s ease;
+}
+.cp-btn-emerald:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow: 0 0 24px rgba(5, 255, 161, 0.45);
+  transform: translateY(-1px);
+}
+.cp-btn-emerald:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+/* Inputs & Controls */
+.cp-input {
+  background-color: #070a12;
+  border: 1px solid rgba(0, 240, 255, 0.26);
+  color: var(--cp-text-bright);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.cp-input::placeholder {
+  color: #6b7d9e;
+}
+.cp-input:focus {
+  outline: none;
+  border-color: var(--cp-cyan);
+  box-shadow: 0 0 0 1px rgba(0, 240, 255, 0.35), 0 0 14px rgba(0, 240, 255, 0.18);
+}
+
+/* Segmented Kiroshi HUD Progress Bar */
+.cp-progress-track {
+  position: relative;
+  background-color: #060810;
+  border: 1px solid rgba(0, 240, 255, 0.28);
+  overflow: hidden;
+}
+
+.cp-progress-track::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    90deg,
+    transparent 0px,
+    transparent 12px,
+    rgba(5, 6, 11, 0.55) 12px,
+    rgba(5, 6, 11, 0.55) 14px
+  );
+}
+
+.progress-fill,
+.cp-progress-fill {
+  transition: width 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+  background: linear-gradient(90deg, #00f0ff 0%, #38bdf8 42%, #fcee0a 78%, #05ffa1 100%);
+  box-shadow: 0 0 14px rgba(0, 240, 255, 0.45);
 }
 
 .progress-fill-animated {
   background-size: 200% 200%;
-  animation: gradientShift 2.5s ease infinite;
+  animation: gradientShift 2.8s ease infinite;
 }
 
 @keyframes gradientShift {
@@ -86,59 +351,131 @@ body {
   100% { background-position: 0% 50%; }
 }
 
-/* Terminal & Log styles */
+/* Glow & Text Highlights */
+.cp-glow-cyan {
+  box-shadow: 0 0 18px rgba(0, 240, 255, 0.28);
+}
+.cp-glow-yellow {
+  box-shadow: 0 0 18px rgba(252, 238, 10, 0.28);
+}
+.cp-text-glow-cyan {
+  text-shadow: 0 0 12px rgba(0, 240, 255, 0.45);
+}
+.cp-text-glow-yellow {
+  text-shadow: 0 0 12px rgba(252, 238, 10, 0.4);
+}
+
+/* Terminal & Netwatch Log Console */
 .terminal-window {
-  font-family: 'Consolas', 'Courier New', monospace;
-  font-size: 13px;
-  background-color: var(--code-bg);
-  color: #cfd2d6;
-  border: 1px solid #2e3035;
-  border-radius: 8px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  background: linear-gradient(180deg, #04060c 0%, #070b14 100%);
+  color: #cfe0ff;
+  border-top: 1px solid rgba(0, 240, 255, 0.25);
 }
 
 .log-entry {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 3px 6px;
-  border-radius: 4px;
+  padding: 4px 8px;
+  border-radius: 3px;
   transition: background-color 0.15s;
 }
 .log-entry:hover {
-  background-color: rgba(255, 255, 255, 0.04);
+  background-color: rgba(0, 240, 255, 0.06);
 }
 
 .log-badge {
+  font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 3px;
+  padding: 1px 7px;
+  border-radius: 2px;
   text-transform: uppercase;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.6px;
   white-space: nowrap;
 }
 
-.badge-SUCCESS { background: var(--success-bg); color: #57f287; border: 1px solid rgba(35, 165, 90, 0.3); }
-.badge-ERROR { background: var(--danger-bg); color: #f23f43; border: 1px solid rgba(242, 63, 67, 0.3); }
-.badge-WARN { background: var(--warning-bg); color: #fee75c; border: 1px solid rgba(240, 178, 50, 0.3); }
-.badge-INFO { background: var(--info-bg); color: #58a6ff; border: 1px solid rgba(0, 168, 252, 0.3); }
-.badge-SCIENCE { background: rgba(147, 51, 234, 0.2); color: #c084fc; border: 1px solid rgba(147, 51, 234, 0.4); }
-.badge-DIVERSITY { background: rgba(59, 130, 246, 0.2); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.4); }
-.badge-QUEST { background: rgba(234, 179, 8, 0.2); color: #fde047; border: 1px solid rgba(234, 179, 8, 0.4); }
-.badge-GATEWAY { background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); }
+.badge-SUCCESS {
+  background: var(--cp-emerald-soft);
+  color: #05ffa1;
+  border: 1px solid rgba(5, 255, 161, 0.42);
+}
+.badge-ERROR {
+  background: var(--cp-crimson-soft);
+  color: #ff5c8d;
+  border: 1px solid rgba(255, 42, 109, 0.45);
+}
+.badge-WARN {
+  background: var(--cp-amber-soft);
+  color: #fcee0a;
+  border: 1px solid rgba(252, 238, 10, 0.45);
+}
+.badge-INFO {
+  background: var(--cp-cyan-soft);
+  color: #00f0ff;
+  border: 1px solid rgba(0, 240, 255, 0.42);
+}
+.badge-SCIENCE {
+  background: rgba(184, 107, 255, 0.16);
+  color: #d6a4ff;
+  border: 1px solid rgba(184, 107, 255, 0.42);
+}
+.badge-DIVERSITY {
+  background: rgba(56, 189, 248, 0.16);
+  color: #5eead4;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+}
+.badge-QUEST {
+  background: rgba(252, 238, 10, 0.16);
+  color: #fcee0a;
+  border: 1px solid rgba(252, 238, 10, 0.45);
+}
+.badge-GATEWAY {
+  background: rgba(5, 255, 161, 0.16);
+  color: #34d399;
+  border: 1px solid rgba(5, 255, 161, 0.42);
+}
 
-/* Pulse animation */
+/* Pulse Animation */
 @keyframes pulseDot {
-  0% { transform: scale(0.95); opacity: 0.7; }
-  50% { transform: scale(1.15); opacity: 1; }
-  100% { transform: scale(0.95); opacity: 0.7; }
+  0% { transform: scale(0.95); opacity: 0.72; }
+  50% { transform: scale(1.18); opacity: 1; }
+  100% { transform: scale(0.95); opacity: 0.72; }
 }
 .pulse-indicator {
   animation: pulseDot 1.8s infinite ease-in-out;
 }
 
-/* Modals */
+/* Modals Backdrop */
 .modal-backdrop {
-  background-color: rgba(0, 0, 0, 0.75);
-  backdrop-filter: blur(4px);
+  background-color: rgba(3, 5, 10, 0.84);
+  backdrop-filter: blur(8px);
+}
+
+/* Hide scrollbars cleanly for Mobile Horizontal Tab Strip */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Reduced Motion Respect (WCAG / OS accessibility) */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  body::after {
+    display: none;
+  }
+  .pulse-indicator,
+  .progress-fill-animated,
+  .animate-pulse,
+  .animate-ping,
+  .animate-bounce {
+    animation: none !important;
+  }
 }
