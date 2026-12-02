@@ -174,7 +174,16 @@ class QuestService {
     this._lastBuildCheckAt = 0;
     this._buildCheckPromise = null;
 
-    // Persistent per-WebUser region filter configuration (VN vs All regions)
+    // Persistent per-WebUser region filter configuration (VN vs All regions + per-account snapshots)
+    const savedAllowedByAcc = {};
+    if (initialQuestPrefs?.vnAllowedByAccount && typeof initialQuestPrefs.vnAllowedByAccount === 'object') {
+      for (const [accId, ids] of Object.entries(initialQuestPrefs.vnAllowedByAccount)) {
+        if (Array.isArray(ids) && ids.length > 0) {
+          savedAllowedByAcc[String(accId)] = new Set(ids.map(String));
+        }
+      }
+    }
+
     this.regionPrefs = {
       regionMode: initialQuestPrefs?.regionMode === 'all' ? 'all' : 'vn_only',
       vnAllowedIds: new Set(
@@ -184,12 +193,32 @@ class QuestService {
         Array.isArray(initialQuestPrefs?.vnBlockedIds) ? initialQuestPrefs.vnBlockedIds.map(String) : []
       ),
       vnSyncedAt: initialQuestPrefs?.vnSyncedAt || null,
+      vnSyncSource: initialQuestPrefs?.vnSyncSource || null,
+      vnAllowedByAccount: new Map(Object.entries(savedAllowedByAcc)),
+      vnSyncedAtByAccount: new Map(
+        Object.entries(
+          initialQuestPrefs?.vnSyncedAtByAccount && typeof initialQuestPrefs.vnSyncedAtByAccount === 'object'
+            ? initialQuestPrefs.vnSyncedAtByAccount
+            : {}
+        ).map(([k, v]) => [String(k), String(v)])
+      ),
+      vnSyncSourceByAccount: new Map(
+        Object.entries(
+          initialQuestPrefs?.vnSyncSourceByAccount && typeof initialQuestPrefs.vnSyncSourceByAccount === 'object'
+            ? initialQuestPrefs.vnSyncSourceByAccount
+            : {}
+        ).map(([k, v]) => [String(k), String(v)])
+      ),
     };
+    if (this.regionPrefs.vnAllowedIds.size === 0 && this.regionPrefs.vnAllowedByAccount.size > 0) {
+      this._recomputeUnionVnAllowedIds();
+    }
 
     // Vault accountId -> persistent session telemetry UUIDs for realistic client headers
     this.accountClientIds = new Map();
-    // Vault accountId -> Map<questId, rawQuestObject> imported from user client or quest share links
+    // Vault accountId -> Map<questId, rawQuestObject> imported from user client or direct browser VN probe
     this.syncedQuestsByAccount = new Map();
+    this._hydrateSyncedQuestsFromPrefs(initialQuestPrefs?.syncedActiveQuestsByAccount);
     // Vault accountId -> { questAccessSuspendedUntil, questEnrollmentBlockedUntil }
     this.accountRestrictions = new Map();
     // Vault accountId -> Runner state + live jobs
@@ -199,26 +228,122 @@ class QuestService {
     this._destroyed = false;
   }
 
-  getRegionConfig() {
+  _isQuestActiveNotExpired(rawQuest, nowMs = Date.now()) {
+    const exp = rawQuest?.config?.expires_at || rawQuest?.config?.expiresAt;
+    if (!exp) return true;
+    const t = new Date(exp).getTime();
+    return Number.isNaN(t) || t > nowMs;
+  }
+
+  _selectTopActiveSyncedQuests(rawQuestsIterable, maxCount = 30, nowMs = Date.now()) {
+    const active = [];
+    for (const item of rawQuestsIterable || []) {
+      const coerced = this._coerceImportedQuestToRaw(item);
+      if (!coerced || coerced.preview || !this._isQuestActiveNotExpired(coerced, nowMs)) continue;
+      active.push(coerced);
+    }
+    const statusPriority = (q) => {
+      const us = q.user_status;
+      if (us?.claimed_at) return 2;
+      if (us?.completed_at) return 1;
+      return 0;
+    };
+    active.sort((a, b) => statusPriority(a) - statusPriority(b));
+    return active.slice(0, maxCount);
+  }
+
+  _hydrateSyncedQuestsFromPrefs(savedMap) {
+    if (!savedMap || typeof savedMap !== 'object') return;
+    const nowMs = Date.now();
+    for (const [accId, items] of Object.entries(savedMap)) {
+      if (!Array.isArray(items) || items.length === 0) continue;
+      const syncMap = new Map();
+      for (const coerced of this._selectTopActiveSyncedQuests(items, 30, nowMs)) {
+        syncMap.set(coerced.id, coerced);
+      }
+      if (syncMap.size > 0) {
+        this.syncedQuestsByAccount.set(String(accId), syncMap);
+      }
+    }
+  }
+
+  _recomputeUnionVnAllowedIds() {
+    const nextUnion = new Set();
+    for (const idSet of this.regionPrefs.vnAllowedByAccount.values()) {
+      if (!idSet) continue;
+      for (const qid of idSet) {
+        const s = String(qid);
+        if (!this.regionPrefs.vnBlockedIds.has(s)) {
+          nextUnion.add(s);
+        }
+      }
+    }
+    this.regionPrefs.vnAllowedIds = nextUnion;
+  }
+
+  _getEffectiveAllowlist(accountId = null) {
+    const accKey = accountId ? String(accountId) : null;
+    const accSet = accKey ? this.regionPrefs.vnAllowedByAccount.get(accKey) : null;
+    const hasAccountAllowlist = Boolean(accSet && accSet.size > 0);
+    return {
+      allowSet: hasAccountAllowlist ? accSet : this.regionPrefs.vnAllowedIds,
+      hasAccountAllowlist,
+    };
+  }
+
+  getRegionConfig(accountId = null) {
+    const accKey = accountId ? String(accountId) : null;
+    const { allowSet, hasAccountAllowlist } = this._getEffectiveAllowlist(accKey);
+    const effectiveSyncedAt =
+      (accKey && this.regionPrefs.vnSyncedAtByAccount.get(accKey)) || this.regionPrefs.vnSyncedAt;
+    const effectiveSyncSource =
+      (accKey && this.regionPrefs.vnSyncSourceByAccount.get(accKey)) || this.regionPrefs.vnSyncSource;
     return {
       regionMode: this.regionPrefs.regionMode,
-      vnAllowedIds: Array.from(this.regionPrefs.vnAllowedIds),
+      vnAllowedIds: Array.from(allowSet),
       vnBlockedIds: Array.from(this.regionPrefs.vnBlockedIds),
-      vnAllowedCount: this.regionPrefs.vnAllowedIds.size,
+      vnAllowedCount: allowSet.size,
       vnBlockedCount: this.regionPrefs.vnBlockedIds.size,
-      vnSyncedAt: this.regionPrefs.vnSyncedAt,
-      hasVnAllowlist: this.regionPrefs.vnAllowedIds.size > 0,
+      vnSyncedAt: effectiveSyncedAt,
+      vnSyncSource: effectiveSyncSource,
+      hasVnAllowlist: allowSet.size > 0,
+      hasAccountAllowlist,
+      globalVnAllowedCount: this.regionPrefs.vnAllowedIds.size,
     };
   }
 
   async _persistRegionPrefs() {
     if (!this.storage || !this.webUserId) return;
     try {
+      const vnAllowedByAccount = {};
+      for (const [accId, idSet] of this.regionPrefs.vnAllowedByAccount.entries()) {
+        if (idSet && idSet.size > 0) {
+          vnAllowedByAccount[accId] = Array.from(idSet);
+        }
+      }
+      const vnSyncedAtByAccount = Object.fromEntries(this.regionPrefs.vnSyncedAtByAccount.entries());
+      const vnSyncSourceByAccount = Object.fromEntries(this.regionPrefs.vnSyncSourceByAccount.entries());
+
+      const nowMs = Date.now();
+      const syncedActiveQuestsByAccount = {};
+      for (const [accId, syncMap] of this.syncedQuestsByAccount.entries()) {
+        if (!syncMap || syncMap.size === 0) continue;
+        const activeList = this._selectTopActiveSyncedQuests(syncMap.values(), 30, nowMs);
+        if (activeList.length > 0) {
+          syncedActiveQuestsByAccount[accId] = activeList;
+        }
+      }
+
       const questPrefs = {
         regionMode: this.regionPrefs.regionMode,
         vnAllowedIds: Array.from(this.regionPrefs.vnAllowedIds),
         vnBlockedIds: Array.from(this.regionPrefs.vnBlockedIds),
         vnSyncedAt: this.regionPrefs.vnSyncedAt,
+        vnSyncSource: this.regionPrefs.vnSyncSource,
+        vnAllowedByAccount,
+        vnSyncedAtByAccount,
+        vnSyncSourceByAccount,
+        syncedActiveQuestsByAccount,
       };
       if (typeof this.storage.updateUserRuntimePrefs === 'function') {
         await this.storage.updateUserRuntimePrefs(this.webUserId, { questPrefs });
@@ -255,6 +380,9 @@ class QuestService {
     if (exclude) {
       this.regionPrefs.vnBlockedIds.add(qid);
       this.regionPrefs.vnAllowedIds.delete(qid);
+      for (const idSet of this.regionPrefs.vnAllowedByAccount.values()) {
+        idSet?.delete(qid);
+      }
       this.regionPrefs.regionMode = 'vn_only';
       this.log(`🚫 Đã ẩn nhiệm vụ ${qid} khỏi danh sách khu vực Việt Nam.`, 'INFO');
     } else {
@@ -268,12 +396,16 @@ class QuestService {
     this.regionPrefs.vnAllowedIds.clear();
     this.regionPrefs.vnBlockedIds.clear();
     this.regionPrefs.vnSyncedAt = null;
+    this.regionPrefs.vnSyncSource = null;
+    this.regionPrefs.vnAllowedByAccount.clear();
+    this.regionPrefs.vnSyncedAtByAccount.clear();
+    this.regionPrefs.vnSyncSourceByAccount.clear();
     await this._persistRegionPrefs();
     this.log('🧹 Đã đặt lại bộ lọc danh sách nhiệm vụ Việt Nam.', 'INFO');
     return { success: true, regionConfig: this.getRegionConfig() };
   }
 
-  _applyRegionFilter(normalizedQuests, runner = null) {
+  _applyRegionFilter(normalizedQuests, runner = null, accountId = null) {
     if (this.regionPrefs.regionMode !== 'vn_only') {
       return {
         visibleQuests: normalizedQuests,
@@ -282,7 +414,8 @@ class QuestService {
       };
     }
 
-    const hasAllowlist = this.regionPrefs.vnAllowedIds.size > 0;
+    const { allowSet } = this._getEffectiveAllowlist(accountId);
+    const hasAllowlist = allowSet.size > 0;
     const hasBlocked = this.regionPrefs.vnBlockedIds.size > 0;
     if (!hasAllowlist && !hasBlocked) {
       return {
@@ -304,7 +437,7 @@ class QuestService {
       let allowed = true;
       if (hasBlocked && this.regionPrefs.vnBlockedIds.has(q.id)) {
         allowed = false;
-      } else if (hasAllowlist && !this.regionPrefs.vnAllowedIds.has(q.id)) {
+      } else if (hasAllowlist && !allowSet.has(q.id)) {
         allowed = false;
       }
 
@@ -916,22 +1049,31 @@ class QuestService {
     }
 
     if (isVnLockSnapshot && capturedIds.size > 0) {
-      this.regionPrefs.vnAllowedIds = new Set(capturedIds);
+      this.regionPrefs.vnAllowedByAccount.set(account.id, new Set(capturedIds));
       for (const id of capturedIds) {
         this.regionPrefs.vnBlockedIds.delete(id);
       }
+      this._recomputeUnionVnAllowedIds();
       this.regionPrefs.regionMode = 'vn_only';
-      this.regionPrefs.vnSyncedAt = new Date().toISOString();
+      const nowIso = new Date().toISOString();
+      this.regionPrefs.vnSyncedAt = nowIso;
+      this.regionPrefs.vnSyncSource = 'manual_f12_lock';
+      this.regionPrefs.vnSyncedAtByAccount.set(account.id, nowIso);
+      this.regionPrefs.vnSyncSourceByAccount.set(account.id, 'manual_f12_lock');
       await this._persistRegionPrefs();
       this.log(
         `🇻🇳 [@${account.username}] Đã khóa danh sách khu vực Việt Nam theo ${capturedIds.size} Quest ID thực tế trên máy VN.`,
         'SUCCESS'
       );
     } else if (this.regionPrefs.vnAllowedIds.size > 0 && capturedIds.size > 0) {
+      const accAllow = this.regionPrefs.vnAllowedByAccount.get(account.id);
       for (const id of capturedIds) {
         this.regionPrefs.vnAllowedIds.add(id);
+        accAllow?.add(id);
         this.regionPrefs.vnBlockedIds.delete(id);
       }
+      await this._persistRegionPrefs();
+    } else if (syncMap.size > 0 && importedCount > 0) {
       await this._persistRegionPrefs();
     }
 
@@ -946,8 +1088,243 @@ class QuestService {
   async clearSyncedQuests(accountId = null) {
     const account = this._resolveVaultAccount(accountId);
     this.syncedQuestsByAccount.delete(account.id);
-    this.log(`🧹 [@${account.username}] Đã xóa bộ nhớ nhiệm vụ đồng bộ thủ công.`, 'INFO');
+    this.regionPrefs.vnAllowedByAccount.delete(account.id);
+    this.regionPrefs.vnSyncedAtByAccount.delete(account.id);
+    this.regionPrefs.vnSyncSourceByAccount.delete(account.id);
+    this._recomputeUnionVnAllowedIds();
+    await this._persistRegionPrefs();
+    this.log(`🧹 [@${account.username}] Đã xóa bộ nhớ nhiệm vụ đồng bộ của tài khoản này.`, 'INFO');
     return this.fetchQuestsForAccount(account.id);
+  }
+
+  _normalizeRestrictionsAndStopIfSuspended(account, runner, payload = {}) {
+    const suspendedUntil = payload.quest_access_suspended_until || null;
+    const enrollBlockedUntil = payload.quest_enrollment_blocked_until || null;
+    this.accountRestrictions.set(account.id, {
+      questAccessSuspendedUntil: suspendedUntil,
+      questEnrollmentBlockedUntil: enrollBlockedUntil,
+    });
+
+    const isSuspendedNow = Boolean(suspendedUntil && new Date(suspendedUntil).getTime() > Date.now());
+    if (isSuspendedNow) {
+      if (runner) {
+        const st = this.getRunnerStatus(account.id);
+        if (st.running) {
+          this.stopQuests(account.id);
+        }
+      }
+      this.log(
+        `🚨 [@${account.username}] Tài khoản đang bị Discord tạm đình chỉ quyền Nhiệm Vụ đến ${new Date(suspendedUntil).toLocaleString('vi-VN')}.`,
+        'WARN'
+      );
+    }
+
+    return { suspendedUntil, enrollBlockedUntil, isSuspendedNow };
+  }
+
+  _sortNormalizedQuests(quests) {
+    const order = { uncompleted: 0, claimable: 1, claimed: 2, expired: 3 };
+    quests.sort((a, b) => {
+      const aActive = a.jobStatus === 'running' || a.jobStatus === 'enrolling' || a.jobStatus === 'queued';
+      const bActive = b.jobStatus === 'running' || b.jobStatus === 'enrolling' || b.jobStatus === 'queued';
+      if (aActive !== bActive) return aActive ? -1 : 1;
+      if (order[a.statusCategory] !== order[b.statusCategory]) {
+        return order[a.statusCategory] - order[b.statusCategory];
+      }
+      if (a.supported !== b.supported) return a.supported ? -1 : 1;
+      return a.isVideo === b.isVideo ? 0 : (a.isVideo ? -1 : 1);
+    });
+    return quests;
+  }
+
+  async _updateSyncedQuestUserStatus(accountId, questId, patch = {}, { persist = false } = {}) {
+    const syncMap = this.syncedQuestsByAccount.get(String(accountId));
+    const qid = String(questId || '');
+    if (!syncMap || !qid) return;
+    const raw = syncMap.get(qid);
+    if (!raw || !raw.config) return;
+
+    const prevStatus =
+      raw.user_status && typeof raw.user_status === 'object'
+        ? raw.user_status
+        : {
+            user_id: null,
+            quest_id: qid,
+            enrolled_at: null,
+            completed_at: null,
+            claimed_at: null,
+            stream_progress_seconds: 0,
+            progress: {},
+          };
+
+    const nextProgress = { ...(prevStatus.progress || {}) };
+    if (patch.progress && typeof patch.progress === 'object') {
+      for (const [k, v] of Object.entries(patch.progress)) {
+        if (!v || typeof v !== 'object') continue;
+        nextProgress[k] = {
+          ...(nextProgress[k] || {}),
+          ...v,
+        };
+      }
+    }
+
+    raw.user_status = {
+      ...prevStatus,
+      enrolled_at: patch.enrolled_at ?? prevStatus.enrolled_at,
+      completed_at: patch.completed_at ?? prevStatus.completed_at,
+      claimed_at: patch.claimed_at ?? prevStatus.claimed_at,
+      stream_progress_seconds: patch.stream_progress_seconds ?? prevStatus.stream_progress_seconds,
+      progress: nextProgress,
+    };
+
+    if (persist) {
+      await this._persistRegionPrefs();
+    }
+  }
+
+  /**
+   * Build minimal CORS-safe headers so the user's browser (in Vietnam) can probe Discord directly.
+   */
+  async getBrowserProbeContext(accountId = null) {
+    const account = this._resolveVaultAccount(accountId);
+    await this._ensureLatestBuildNumber();
+    const propsB64 = Buffer.from(JSON.stringify(this.buildDesktopSuperProperties(account.id))).toString('base64');
+    return {
+      accountId: account.id,
+      username: account.username,
+      regionMode: this.regionPrefs.regionMode,
+      regionConfig: this.getRegionConfig(account.id),
+      headers: {
+        Authorization: this._cleanToken(account.token),
+        'X-Super-Properties': propsB64,
+        'X-Discord-Locale': 'vi',
+      },
+    };
+  }
+
+  /**
+   * Ingest a live /quests/@me payload fetched directly by the user's browser from their Vietnam IP.
+   */
+  async ingestDirectVietnamPayload(accountId = null, payload = {}, { clientCountry = 'VN', syncSource = 'browser_vn_auto' } = {}) {
+    const account = this._resolveVaultAccount(accountId);
+    if (!payload || typeof payload !== 'object' || !Array.isArray(payload.quests)) {
+      throw new Error('Dữ liệu nhiệm vụ từ trình duyệt Việt Nam không hợp lệ.');
+    }
+
+    const runner = this.runners.get(account.id);
+    const { suspendedUntil, enrollBlockedUntil, isSuspendedNow } =
+      this._normalizeRestrictionsAndStopIfSuspended(account, runner, payload);
+
+    const rawQuests = payload.quests;
+    const excludedIds = new Set(
+      (Array.isArray(payload.excluded_quests) ? payload.excluded_quests : []).map((q) => String(q.id))
+    );
+
+    const capturedIds = new Set();
+    const mergedRawMap = new Map();
+    for (const rq of rawQuests) {
+      if (!rq || !rq.id || rq.preview === true) continue;
+      const qid = String(rq.id);
+      if (excludedIds.has(qid)) continue;
+      mergedRawMap.set(qid, rq);
+      if (!this.regionPrefs.vnBlockedIds.has(qid)) {
+        capturedIds.add(qid);
+      }
+    }
+
+    const previousCatalog = this.questCatalogCache.get(account.id) || [];
+
+    if (!(isSuspendedNow && capturedIds.size === 0)) {
+      if (capturedIds.size > 0) {
+        this.regionPrefs.vnAllowedByAccount.set(account.id, new Set(capturedIds));
+        this._recomputeUnionVnAllowedIds();
+        const nowIso = new Date().toISOString();
+        this.regionPrefs.vnSyncedAt = nowIso;
+        this.regionPrefs.vnSyncSource = syncSource;
+        this.regionPrefs.vnSyncedAtByAccount.set(account.id, nowIso);
+        this.regionPrefs.vnSyncSourceByAccount.set(account.id, syncSource);
+      }
+
+      const nextSyncMap = new Map();
+      for (const coerced of this._selectTopActiveSyncedQuests(mergedRawMap.values(), 30)) {
+        if (!this.regionPrefs.vnBlockedIds.has(coerced.id)) {
+          nextSyncMap.set(coerced.id, coerced);
+        }
+      }
+      if (nextSyncMap.size > 0) {
+        this.syncedQuestsByAccount.set(account.id, nextSyncMap);
+      } else {
+        this.syncedQuestsByAccount.delete(account.id);
+      }
+
+      await this._persistRegionPrefs();
+    }
+
+    const allQuests = [];
+    for (const rq of mergedRawMap.values()) {
+      const liveJob = runner ? runner.jobs.get(String(rq.id)) : null;
+      const norm = this.normalizeQuest(rq, excludedIds, liveJob);
+      if (norm) allQuests.push(norm);
+    }
+
+    const { allowSet } = this._getEffectiveAllowlist(account.id);
+    const {
+      visibleQuests: quests,
+      hiddenOutOfRegionTotal: directHiddenTotal,
+      hiddenOutOfRegionUncompleted: directHiddenUncompleted,
+    } = this._applyRegionFilter(allQuests, runner, account.id);
+
+    let hiddenOutOfRegionTotal = directHiddenTotal;
+    let hiddenOutOfRegionUncompleted = directHiddenUncompleted;
+    if (this.regionPrefs.regionMode === 'vn_only' && allowSet.size > 0 && previousCatalog.length > 0) {
+      let prevForeignTotal = 0;
+      let prevForeignUncompleted = 0;
+      for (const prevQ of previousCatalog) {
+        if (!allowSet.has(prevQ.id) || this.regionPrefs.vnBlockedIds.has(prevQ.id)) {
+          prevForeignTotal++;
+          if (prevQ.statusCategory === 'uncompleted') {
+            prevForeignUncompleted++;
+          }
+        }
+      }
+      hiddenOutOfRegionTotal = Math.max(hiddenOutOfRegionTotal, prevForeignTotal);
+      hiddenOutOfRegionUncompleted = Math.max(hiddenOutOfRegionUncompleted, prevForeignUncompleted);
+    }
+
+    this._sortNormalizedQuests(quests);
+    const counts = this._computeCounts(quests);
+    this.questCatalogCache.set(account.id, quests);
+
+    const activeSyncSize = this.syncedQuestsByAccount.get(account.id)?.size || 0;
+    this.log(
+      `🇻🇳 [@${account.username}] Đồng bộ trực tiếp từ IP Việt Nam (${clientCountry || 'VN'}): ${counts.uncompleted} nhiệm vụ chưa xong (${activeSyncSize} đang lưu).`,
+      'INFO'
+    );
+
+    return {
+      success: true,
+      vnDirectSynced: true,
+      clientCountry: clientCountry || 'VN',
+      vnSyncSource: syncSource,
+      account: {
+        id: account.id,
+        userId: account.userId,
+        username: account.username,
+        global_name: account.global_name,
+        label: account.label || account.username,
+        tokenStatus: account.tokenStatus || 'valid',
+      },
+      quests,
+      counts,
+      syncedCount: activeSyncSize,
+      hiddenOutOfRegionTotal,
+      hiddenOutOfRegionUncompleted,
+      regionConfig: this.getRegionConfig(account.id),
+      clientBuildNumber: this.currentBuildNumber,
+      questAccessSuspendedUntil: suspendedUntil,
+      questEnrollmentBlockedUntil: enrollBlockedUntil,
+      runnerStatus: this.getRunnerStatus(account.id),
+    };
   }
 
   /**
@@ -965,25 +1342,8 @@ class QuestService {
       });
 
       const payload = res.data || {};
-      const suspendedUntil = payload.quest_access_suspended_until || null;
-      const enrollBlockedUntil = payload.quest_enrollment_blocked_until || null;
-      this.accountRestrictions.set(account.id, {
-        questAccessSuspendedUntil: suspendedUntil,
-        questEnrollmentBlockedUntil: enrollBlockedUntil,
-      });
-
-      if (suspendedUntil && new Date(suspendedUntil).getTime() > Date.now()) {
-        if (runner) {
-          const st = this.getRunnerStatus(account.id);
-          if (st.running) {
-            this.stopQuests(account.id);
-          }
-        }
-        this.log(
-          `🚨 [@${account.username}] Tài khoản đang bị Discord tạm đình chỉ quyền Nhiệm Vụ đến ${new Date(suspendedUntil).toLocaleString('vi-VN')}.`,
-          'WARN'
-        );
-      }
+      const { suspendedUntil, enrollBlockedUntil } =
+        this._normalizeRestrictionsAndStopIfSuspended(account, runner, payload);
 
       const rawQuests = Array.isArray(payload.quests) ? payload.quests : [];
       const excludedIds = new Set(
@@ -1019,20 +1379,9 @@ class QuestService {
         visibleQuests: quests,
         hiddenOutOfRegionTotal,
         hiddenOutOfRegionUncompleted,
-      } = this._applyRegionFilter(allQuests, runner);
+      } = this._applyRegionFilter(allQuests, runner, account.id);
 
-      // Sort: running/queued first -> category -> supported farmable tasks first -> video first
-      const order = { uncompleted: 0, claimable: 1, claimed: 2, expired: 3 };
-      quests.sort((a, b) => {
-        const aActive = a.jobStatus === 'running' || a.jobStatus === 'enrolling' || a.jobStatus === 'queued';
-        const bActive = b.jobStatus === 'running' || b.jobStatus === 'enrolling' || b.jobStatus === 'queued';
-        if (aActive !== bActive) return aActive ? -1 : 1;
-        if (order[a.statusCategory] !== order[b.statusCategory]) {
-          return order[a.statusCategory] - order[b.statusCategory];
-        }
-        if (a.supported !== b.supported) return a.supported ? -1 : 1;
-        return (a.isVideo === b.isVideo) ? 0 : (a.isVideo ? -1 : 1);
-      });
+      this._sortNormalizedQuests(quests);
 
       const counts = this._computeCounts(quests);
       this.questCatalogCache.set(account.id, quests);
@@ -1052,7 +1401,7 @@ class QuestService {
         syncedCount: syncMap ? syncMap.size : 0,
         hiddenOutOfRegionTotal,
         hiddenOutOfRegionUncompleted,
-        regionConfig: this.getRegionConfig(),
+        regionConfig: this.getRegionConfig(account.id),
         clientBuildNumber: this.currentBuildNumber,
         questAccessSuspendedUntil: suspendedUntil,
         questEnrollmentBlockedUntil: enrollBlockedUntil,
@@ -1075,7 +1424,7 @@ class QuestService {
         syncedCount: this.syncedQuestsByAccount.get(account.id)?.size || 0,
         hiddenOutOfRegionTotal: 0,
         hiddenOutOfRegionUncompleted: 0,
-        regionConfig: this.getRegionConfig(),
+        regionConfig: this.getRegionConfig(account.id),
         clientBuildNumber: this.currentBuildNumber,
         questAccessSuspendedUntil: null,
         questEnrollmentBlockedUntil: null,
@@ -1534,6 +1883,7 @@ class QuestService {
           return;
         }
         job.enrolledAt = enrollRes.data?.enrolled_at || new Date().toISOString();
+        this._updateSyncedQuestUserStatus(account.id, job.questId, { enrolled_at: job.enrolledAt }, { persist: true }).catch(() => {});
         this.log(`✅ [@${account.username}] Đã nhận nhiệm vụ "${job.questName}" (${job.taskType}).`, 'INFO');
 
         const postEnrollMs = randomInt(profile.postEnrollDelayRange[0], profile.postEnrollDelayRange[1]);
@@ -1565,10 +1915,20 @@ class QuestService {
       }
 
       if (job.completed) {
+        const doneAtIso = new Date().toISOString();
         job.status = 'completed';
         job.currentSeconds = job.targetSeconds;
         job.lastMessage = 'Hoàn thành 100%!';
         runner.lastCompletedJobAt = Date.now();
+        this._updateSyncedQuestUserStatus(
+          account.id,
+          job.questId,
+          {
+            completed_at: doneAtIso,
+            progress: { [job.taskType]: { value: job.targetSeconds, completed_at: doneAtIso } },
+          },
+          { persist: true }
+        ).catch(() => {});
         this.log(`🎉 [@${account.username}] Đã cày xong 100% nhiệm vụ "${job.questName}"!`, 'SUCCESS');
 
         if (runner.autoClaim) {
@@ -1693,6 +2053,10 @@ class QuestService {
         const srvVal = Number(res.data?.progress?.[job.taskType]?.value ?? safeTimestamp);
         job.currentSeconds = Math.max(job.currentSeconds, Math.min(job.targetSeconds, Math.floor(srvVal)));
         job.updatedAt = Date.now();
+        this._updateSyncedQuestUserStatus(account.id, job.questId, {
+          progress: res.data?.progress || { [job.taskType]: { value: job.currentSeconds } },
+          completed_at: res.data?.completed_at || null,
+        }).catch(() => {});
         this._broadcastUpdate(runner);
 
         if (res.data?.completed_at || res.data?.progress?.[job.taskType]?.completed_at || safeTimestamp >= job.targetSeconds) {
@@ -1805,6 +2169,11 @@ class QuestService {
           ? job.targetSeconds
           : Math.max(job.currentSeconds, Math.min(job.targetSeconds, Math.floor(srvVal)));
         job.updatedAt = Date.now();
+        this._updateSyncedQuestUserStatus(account.id, job.questId, {
+          progress: data.progress || { [job.taskType]: { value: job.currentSeconds } },
+          stream_progress_seconds: data.stream_progress_seconds,
+          completed_at: data.completed_at || null,
+        }).catch(() => {});
         this._broadcastUpdate(runner);
 
         if (srvDone || job.currentSeconds >= job.targetSeconds) {
@@ -1900,6 +2269,12 @@ class QuestService {
         { platform: 0, location: 11 },
         { headers: this.getDesktopHeaders(account.token, account.id), timeout: 12000 }
       );
+      await this._updateSyncedQuestUserStatus(
+        account.id,
+        questId,
+        { claimed_at: res.data?.claimed_at || new Date().toISOString() },
+        { persist: true }
+      ).catch(() => {});
       this.log(`🎁 [@${account.username}] Đã nhận thưởng Quest ${questId} thành công!`, 'SUCCESS');
       return { success: true, data: res.data };
     } catch (err) {

@@ -1,6 +1,6 @@
 {
   "name": "discord-activity-automator",
-  "version": "4.2.4",
+  "version": "4.2.5",
   "description": "Discord Activity Badges & Quests Automation Web Dashboard with Reverse-Engineered Science Telemetry",
   "main": "server.js",
   "scripts": {

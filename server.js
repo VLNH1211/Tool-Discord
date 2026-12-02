@@ -42,7 +42,7 @@ app.use(express.static(path.join(__dirname, 'public'), { etag: false, maxAge: 0 
 app.get('/health', (req, res) => {
   res.json({
     status: 'healthy',
-    version: '4.2.4',
+    version: '4.2.5',
     uptime: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
     storageMode: storage.mode,
@@ -879,6 +879,79 @@ app.post('/api/quests/region/exclude', async (req, res) => {
   }
 });
 
+function enforceSameOriginNoStore(req, res) {
+  res.removeHeader('Access-Control-Allow-Origin');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Vary', 'Origin');
+
+  const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+    res.status(403).json({ success: false, message: 'Cross-origin request denied.' });
+    return false;
+  }
+
+  const originHeader = String(req.headers.origin || '').trim();
+  if (originHeader) {
+    try {
+      const originHost = new URL(originHeader).host.toLowerCase();
+      const expectedHost = String(req.get('host') || '').trim().toLowerCase();
+      if (!expectedHost || originHost !== expectedHost) {
+        res.status(403).json({ success: false, message: 'Origin mismatch.' });
+        return false;
+      }
+    } catch {
+      res.status(403).json({ success: false, message: 'Invalid Origin header.' });
+      return false;
+    }
+  }
+  return true;
+}
+
+function extractCfClientCountry(req) {
+  const raw = String(req.headers['cf-ipcountry'] || '').trim().toUpperCase();
+  if (!raw || raw === 'XX' || raw === 'T1') {
+    return { clientCountry: null, isVietnamIp: null };
+  }
+  return { clientCountry: raw, isVietnamIp: raw === 'VN' };
+}
+
+app.get('/api/quests/vn-probe-context', async (req, res) => {
+  if (!enforceSameOriginNoStore(req, res)) return;
+  try {
+    const accountId = req.query.accountId ? String(req.query.accountId).trim() : null;
+    const { clientCountry, isVietnamIp } = extractCfClientCountry(req);
+    const ctxData = await req.ctx.questService.getBrowserProbeContext(accountId);
+    res.json({
+      success: true,
+      clientCountry,
+      isVietnamIp,
+      ...ctxData,
+    });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+app.post('/api/quests/vn-direct-sync', async (req, res) => {
+  if (!enforceSameOriginNoStore(req, res)) return;
+  try {
+    const { accountId, payload, syncSource } = req.body || {};
+    const { clientCountry } = extractCfClientCountry(req);
+    const result = await req.ctx.questService.ingestDirectVietnamPayload(
+      accountId ? String(accountId).trim() : null,
+      payload,
+      {
+        clientCountry: clientCountry || 'VN',
+        syncSource: typeof syncSource === 'string' && syncSource ? syncSource : 'browser_vn_auto',
+      }
+    );
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
 // --- GAME DIVERSITY BOOSTER ---
 
 app.post('/api/diversity/start', async (req, res) => {
@@ -1205,7 +1278,7 @@ app.post('/api/admin/restore', requireAdmin, async (req, res) => {
 // --- SERVER STARTUP ---
 
 async function start() {
-  console.log('--- KHỞI ĐỘNG DISCORD ACCOUNT MANAGER & AUTOMATION SUITE v4.2.4 PRO (MULTI-USER) ---');
+  console.log('--- KHỞI ĐỘNG DISCORD ACCOUNT MANAGER & AUTOMATION SUITE v4.2.5 PRO (MULTI-USER) ---');
   await storage.init();
   await authService.bootstrapAdminFromEnv();
   await detectables.init();
@@ -1213,10 +1286,18 @@ async function start() {
 
   app.listen(PORT, () => {
     console.log(`\n================================================================`);
-    console.log(`[DISCORD SUITE v4.2.4 PRO] Multi-User Dashboard: http://localhost:${PORT}`);
+    console.log(`[DISCORD SUITE v4.2.5 PRO] Multi-User Dashboard: http://localhost:${PORT}`);
     console.log(`[STORAGE ENGINE] Mode: ${storage.mode.toUpperCase()}`);
     console.log(`================================================================\n`);
   });
 }
 
-start();
+if (require.main === module) {
+  start();
+}
+
+module.exports = {
+  app,
+  enforceSameOriginNoStore,
+  extractCfClientCountry,
+};

@@ -1,4 +1,4 @@
-// Discord Mission Control Suite v4.2.4 Pro - Multi-User Frontend Application Logic
+// Discord Mission Control Suite v4.2.5 Pro - Multi-User Frontend Application Logic
 
 class App {
   constructor() {
@@ -32,6 +32,10 @@ class App {
     this.questOverview = null;
     this.questRunnersByAccount = new Map();
     this._questRefreshDebounce = null;
+    this._questLoadSeq = 0;
+    this._lastVnProbeByAccount = new Map();
+    this.lastVnProbeState = null;
+    this.questRegionConfig = { regionMode: 'vn_only', hasVnAllowlist: false, vnAllowedCount: 0, vnBlockedCount: 0 };
     this.steamPollInterval = null;
     this.dashboardInitialized = false;
 
@@ -2608,7 +2612,106 @@ class App {
     });
   }
 
-  async loadQuests() {
+  isLikelyVietnamBrowserTimezone() {
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+      if (['Asia/Saigon', 'Asia/Ho_Chi_Minh', 'Asia/Bangkok', 'Asia/Phnom_Penh', 'Asia/Vientiane'].includes(tz)) {
+        return true;
+      }
+      return new Date().getTimezoneOffset() === -420;
+    } catch {
+      return new Date().getTimezoneOffset() === -420;
+    }
+  }
+
+  async tryAutoSyncVietnamQuests(accountId, { force = false } = {}) {
+    const now = Date.now();
+    const lastProbeAt = this._lastVnProbeByAccount.get(accountId) || 0;
+    if (!force && now - lastProbeAt < 3500) {
+      return null;
+    }
+
+    let probe;
+    try {
+      const probeRes = await fetch(`/api/quests/vn-probe-context?accountId=${encodeURIComponent(accountId)}`, {
+        credentials: 'same-origin',
+        cache: 'no-store'
+      });
+      if (!probeRes.ok) return null;
+      probe = await probeRes.json();
+    } catch {
+      return null;
+    }
+
+    if (!probe || !probe.success || !probe.headers?.Authorization) {
+      return null;
+    }
+    if (probe.regionMode !== 'vn_only' && !force) {
+      return null;
+    }
+
+    const canAutoProbe =
+      force ||
+      probe.isVietnamIp === true ||
+      (probe.isVietnamIp === null && this.isLikelyVietnamBrowserTimezone());
+
+    if (!canAutoProbe) {
+      if (probe.isVietnamIp === false) {
+        this.lastVnProbeState = { status: 'foreign_ip', country: probe.clientCountry };
+      }
+      return null;
+    }
+
+    try {
+      const discordRes = await fetch('https://discord.com/api/v9/quests/@me', {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
+        cache: 'no-store',
+        headers: probe.headers
+      });
+
+      if (discordRes.status === 401) {
+        return null;
+      }
+      if (!discordRes.ok) {
+        this.lastVnProbeState = { status: 'http_error', code: discordRes.status };
+        return null;
+      }
+
+      const vnPayload = await discordRes.json();
+      const syncRes = await fetch('/api/quests/vn-direct-sync', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accountId,
+          payload: vnPayload,
+          syncSource: force ? 'browser_vn_manual' : 'browser_vn_auto'
+        })
+      });
+      const syncedData = await syncRes.json();
+      if (syncedData && syncedData.success) {
+        this._lastVnProbeByAccount.set(accountId, Date.now());
+        this.lastVnProbeState = {
+          status: 'synced',
+          country: probe.clientCountry || 'VN',
+          at: Date.now()
+        };
+        return syncedData;
+      }
+      return null;
+    } catch (err) {
+      this.lastVnProbeState = {
+        status: 'blocked_by_browser',
+        error: err?.message || 'Blocked by browser shield'
+      };
+      return null;
+    }
+  }
+
+  async loadQuests({ forceVnProbe = false } = {}) {
     const grid = document.getElementById('questsGrid');
     const accountId = this.getSelectedQuestAccountId();
     if (!accountId) {
@@ -2618,13 +2721,28 @@ class App {
       return;
     }
 
+    const seq = ++this._questLoadSeq;
+
     if (grid) {
       grid.innerHTML = `<div class="col-span-full text-center py-8 text-[#949ba4] text-xs"><div class="inline-block animate-spin h-6 w-6 rounded-full border-2 border-indigo-400 border-t-transparent mb-2"></div><p>Đang tải danh sách nhiệm vụ Discord cho tài khoản đã chọn...</p></div>`;
     }
 
     try {
-      const res = await fetch(`/api/quests?accountId=${encodeURIComponent(accountId)}`);
-      const data = await res.json();
+      const curMode =
+        this.questRegionConfig?.regionMode ||
+        document.getElementById('questRegionModeSelect')?.value ||
+        'vn_only';
+      let data = null;
+      if (curMode === 'vn_only' || forceVnProbe) {
+        data = await this.tryAutoSyncVietnamQuests(accountId, { force: forceVnProbe });
+        if (seq !== this._questLoadSeq) return;
+      }
+
+      if (!data) {
+        const res = await fetch(`/api/quests?accountId=${encodeURIComponent(accountId)}`);
+        data = await res.json();
+        if (seq !== this._questLoadSeq) return;
+      }
 
       if (!data.success) {
         this.cachedQuests = [];
@@ -2655,6 +2773,12 @@ class App {
       this.renderAccountsVault();
       this.renderQuestsSummaryAndGrid();
       this.updateQuestRunnerUI();
+
+      if (forceVnProbe && data.vnDirectSynced) {
+        this.showToast(`🇻🇳 Đã tự động đồng bộ ${data.counts?.uncompleted ?? 0} nhiệm vụ theo IP Việt Nam!`, 'success');
+      } else if (forceVnProbe && this.lastVnProbeState?.status === 'blocked_by_browser') {
+        this.showToast('⚠️ Trình duyệt (AdBlock/Tracker Shield) đang chặn kết nối tới discord.com. Tắt khiên chặn cho trang này để lọc tự động!', 'warn');
+      }
     } catch (e) {
       if (grid) {
         grid.innerHTML = `<div class="col-span-full text-center py-6 text-rose-400 text-xs">Lỗi tải Quests: ${this.escapeHtml(e.message)}</div>`;
@@ -2899,7 +3023,7 @@ class App {
 
   _buildQuestActionBtnHtml(q) {
     const isVnMode = (this.questRegionConfig?.regionMode || 'vn_only') === 'vn_only';
-    const vnExcludeBtn = isVnMode && q.statusCategory === 'uncompleted'
+    const vnExcludeBtn = isVnMode && !this.questRegionConfig?.hasVnAllowlist && q.statusCategory === 'uncompleted'
       ? `<button type="button" class="btn-exclude-quest-vn px-2.5 py-2 rounded-xl text-[11px] font-semibold bg-[#1e1f22] hover:bg-rose-500/20 text-[#949ba4] hover:text-rose-300 border border-[#3f4147] transition-all cursor-pointer flex-shrink-0" title="Ẩn nhiệm vụ không có ở Việt Nam khỏi mọi tài khoản" data-id="${this.escapeHtml(q.id)}">🚫 Ngoài VN</button>`
       : '';
 
@@ -3257,13 +3381,25 @@ class App {
         regionStatusEl.textContent = '🌍 Đang hiện tất cả khu vực (gồm cả US từ server Render)';
       } else if (rc.hasVnAllowlist) {
         regionStatusEl.className = 'text-[11px] font-mono text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1 rounded-lg';
-        regionStatusEl.textContent = `🇻🇳 Đã khóa chỉ VN (${rc.vnAllowedCount} nguồn VN • đã ẩn ${hiddenUncompleted} quest ngoài VN)`;
+        if (hiddenUncompleted > 0) {
+          regionStatusEl.textContent = `🇻🇳 Đã lọc tự động Khu Vực Việt Nam (${rc.vnAllowedCount} nguồn VN • đã ẩn ${hiddenUncompleted} quest ngoài VN)`;
+        } else if (data.vnDirectSynced) {
+          regionStatusEl.textContent = `🇻🇳 Tự động lọc đúng IP Việt Nam (${rc.vnAllowedCount} nguồn VN • 0 quảng cáo Mỹ)`;
+        } else {
+          regionStatusEl.textContent = `🇻🇳 Đã lọc chỉ Khu Vực Việt Nam (${rc.vnAllowedCount} nguồn VN)`;
+        }
+      } else if (this.lastVnProbeState?.status === 'blocked_by_browser') {
+        regionStatusEl.className = 'text-[11px] font-mono text-amber-200 bg-amber-500/10 border border-amber-500/30 px-2.5 py-1 rounded-lg';
+        regionStatusEl.textContent = '⚠️ Trình duyệt chặn kết nối tới discord.com — Tắt AdBlock/Khiên trang này hoặc dùng Console';
+      } else if (this.lastVnProbeState?.status === 'foreign_ip') {
+        regionStatusEl.className = 'text-[11px] font-mono text-amber-200 bg-amber-500/10 border border-amber-500/30 px-2.5 py-1 rounded-lg';
+        regionStatusEl.textContent = `🌏 Đang truy cập từ IP ${this.lastVnProbeState.country || 'nước ngoài'} — Chưa ghi đè vùng VN`;
       } else if (rc.vnBlockedCount > 0) {
         regionStatusEl.className = 'text-[11px] font-mono text-indigo-300 bg-indigo-500/10 border border-indigo-500/30 px-2.5 py-1 rounded-lg';
-        regionStatusEl.textContent = `🇻🇳 Đã ẩn thủ công ${hiddenUncompleted || rc.vnBlockedCount} quest ngoài VN • Có thể đồng bộ trọn bộ VN bên dưới`;
+        regionStatusEl.textContent = `🇻🇳 Đã ẩn thủ công ${hiddenUncompleted || rc.vnBlockedCount} quest ngoài VN • Bấm Đồng Bộ Tự Động IP VN`;
       } else {
         regionStatusEl.className = 'text-[11px] font-mono text-amber-200 bg-amber-500/10 border border-amber-500/30 px-2.5 py-1 rounded-lg';
-        regionStatusEl.textContent = '⚠️ Chế độ Chỉ VN bật — Cần quét 1 lần từ Discord VN để ẩn sạch quảng cáo Mỹ';
+        regionStatusEl.textContent = '⚠️ Chế độ Chỉ VN bật — Bấm Đồng Bộ Tự Động IP VN để lọc sạch quảng cáo Mỹ';
       }
     }
 
@@ -3275,6 +3411,10 @@ class App {
     const vnNotice = document.getElementById('questVnSetupNotice');
     if (vnNotice) {
       vnNotice.classList.toggle('hidden', rc.regionMode !== 'vn_only' || Boolean(rc.hasVnAllowlist));
+      const vnDesc = document.getElementById('questVnSetupDesc');
+      if (vnDesc && this.lastVnProbeState?.status === 'blocked_by_browser') {
+        vnDesc.innerHTML = '🛡️ Trình duyệt (như <strong class="text-white">Opera GX AdBlock / Tracker Shield</strong> hoặc tiện ích chặn quảng cáo) vừa chặn kết nối tới <code class="text-indigo-300">discord.com</code>. Hãy tắt khiên chặn cho trang web này rồi bấm <strong class="text-white">⚡ Đồng Bộ Tự Động IP VN</strong> để lọc hoàn toàn tự động — hoặc dùng cách dán Console dự phòng bên dưới.';
+      }
     }
 
     this.renderQuestRestrictionBanner(data);
@@ -3316,6 +3456,14 @@ class App {
       });
       const data = await res.json();
       if (data.success) {
+        if (data.regionConfig) {
+          this.questRegionConfig = data.regionConfig;
+        }
+        if (regionMode === 'vn_only') {
+          await this.loadQuests({ forceVnProbe: true });
+          this.showToast('🇻🇳 Đã chuyển sang chế độ Chỉ Khu Vực Việt Nam.', 'info');
+          return;
+        }
         if (Array.isArray(data.quests)) {
           this.cachedQuests = data.quests;
           this.questCounts = data.counts || this.questCounts;
@@ -3327,12 +3475,7 @@ class App {
           this.updateQuestMetadataBadges(data);
           await this.loadQuests();
         }
-        this.showToast(
-          regionMode === 'vn_only'
-            ? '🇻🇳 Đã chuyển sang chế độ Chỉ Khu Vực Việt Nam.'
-            : '🌍 Đã chuyển sang chế độ Tất Cả Khu Vực.',
-          'info'
-        );
+        this.showToast('🌍 Đã chuyển sang chế độ Tất Cả Khu Vực.', 'info');
       }
     } catch (e) {
       this.showToast(`Lỗi đổi khu vực: ${e.message}`, 'error');
@@ -3377,6 +3520,8 @@ class App {
       });
       const data = await res.json();
       if (data.success) {
+        this._lastVnProbeByAccount.clear();
+        this.lastVnProbeState = null;
         if (Array.isArray(data.quests)) {
           this.cachedQuests = data.quests;
           this.questCounts = data.counts || this.questCounts;
@@ -3734,7 +3879,17 @@ class App {
       this.selectedQuestIds.clear();
       await this.loadQuests();
     });
-    document.getElementById('btnRefreshQuests')?.addEventListener('click', () => this.loadQuests());
+    document.getElementById('btnRefreshQuests')?.addEventListener('click', () => {
+      const isVnMode = (this.questRegionConfig?.regionMode || 'vn_only') === 'vn_only';
+      this.loadQuests({ forceVnProbe: isVnMode });
+    });
+    document.getElementById('btnAutoSyncVnNow')?.addEventListener('click', async () => {
+      if ((this.questRegionConfig?.regionMode || 'vn_only') !== 'vn_only') {
+        await this.setQuestRegionMode('vn_only');
+      } else {
+        await this.loadQuests({ forceVnProbe: true });
+      }
+    });
     document.getElementById('btnSelectAllQuests')?.addEventListener('click', () => this.toggleSelectAllUncompletedQuests());
     document.getElementById('btnStartSelectedQuests')?.addEventListener('click', () => this.startSelectedQuests());
     document.getElementById('btnAutoFarmAllQuests')?.addEventListener('click', () => this.startAutoFarmAllQuests());
