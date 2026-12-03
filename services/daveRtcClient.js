@@ -533,17 +533,32 @@ class DaveSessionManager extends EventEmitter {
     return true;
   }
 
+  _finalizeTransitionState(transitionId) {
+    this.reinitializing = false;
+    this.lastTransitionId = transitionId;
+    this.pendingTransitions.delete(transitionId);
+    this.emit('transitioned', {
+      transitionId,
+      protocolVersion: this.protocolVersion,
+      ready: this.ready,
+      canEncrypt: this.canEncrypt,
+      privacyCode: this.voicePrivacyCode,
+      sessionStatus: this.session?.status ?? null,
+    });
+  }
+
   executeTransition(transitionId) {
     if (!this.pendingTransitions.has(transitionId)) {
       return false;
     }
-    if (transitionId !== 0) {
-      try {
-        if (!this.session?.executeTransition(transitionId)) {
-          this.pendingTransitions.delete(transitionId);
-          return false;
-        }
-      } catch (err) {
+    try {
+      const executed = this.session?.executeTransition(transitionId);
+      if (transitionId !== 0 && !executed) {
+        this.pendingTransitions.delete(transitionId);
+        return false;
+      }
+    } catch (err) {
+      if (transitionId !== 0) {
         this.pendingTransitions.delete(transitionId);
         this.logger(`[DAVE] executeTransition(${transitionId}) error: ${err.message}`);
         return false;
@@ -559,16 +574,7 @@ class DaveSessionManager extends EventEmitter {
       this.session?.setPassthroughMode(false, TRANSITION_EXPIRY_SEC);
     }
 
-    this.reinitializing = false;
-    this.lastTransitionId = transitionId;
-    this.pendingTransitions.delete(transitionId);
-    this.emit('transitioned', {
-      transitionId,
-      protocolVersion: this.protocolVersion,
-      ready: this.ready,
-      canEncrypt: this.canEncrypt,
-      privacyCode: this.voicePrivacyCode,
-    });
+    this._finalizeTransitionState(transitionId);
     return true;
   }
 
@@ -606,15 +612,8 @@ class DaveSessionManager extends EventEmitter {
       }
       this.session.prepareTransition(transitionId, this.session.protocolVersion);
       if (transitionId === 0) {
-        this.reinitializing = false;
-        this.lastTransitionId = transitionId;
-        this.emit('transitioned', {
-          transitionId,
-          protocolVersion: this.protocolVersion,
-          ready: this.ready,
-          canEncrypt: this.canEncrypt,
-          privacyCode: this.voicePrivacyCode,
-        });
+        try { this.session.executeTransition(0); } catch {}
+        this._finalizeTransitionState(transitionId);
       } else {
         this.pendingTransitions.set(transitionId, this.protocolVersion);
       }
@@ -633,15 +632,8 @@ class DaveSessionManager extends EventEmitter {
       this.session.processWelcome(payload.subarray(2));
       this.session.prepareTransition(transitionId, this.session.protocolVersion);
       if (transitionId === 0) {
-        this.reinitializing = false;
-        this.lastTransitionId = transitionId;
-        this.emit('transitioned', {
-          transitionId,
-          protocolVersion: this.protocolVersion,
-          ready: this.ready,
-          canEncrypt: this.canEncrypt,
-          privacyCode: this.voicePrivacyCode,
-        });
+        try { this.session.executeTransition(0); } catch {}
+        this._finalizeTransitionState(transitionId);
       } else {
         this.pendingTransitions.set(transitionId, this.protocolVersion);
       }

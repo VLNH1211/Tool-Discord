@@ -1599,16 +1599,16 @@ class StreamService {
     }
 
     const title = this.gameTitle || 'VALORANT';
-    const isPlayingOnly = title.toLowerCase().includes('idle') || title.toLowerCase().includes('game');
+    const isTwitchPresence = title.toLowerCase().includes('twitch');
     const presence = {
       status: 'online',
       activities: [
         {
           name: title,
-          type: isPlayingOnly ? 'PLAYING' : 'STREAMING',
-          url: isPlayingOnly ? undefined : 'https://twitch.tv/discord',
-          details: `Đang phát trực tiếp ${title}`,
-          state: 'Voice AEAD + DAVE E2EE',
+          type: isTwitchPresence ? 'STREAMING' : 'PLAYING',
+          url: isTwitchPresence ? 'https://twitch.tv/discord' : undefined,
+          details: isTwitchPresence ? `Đang phát trực tiếp ${title}` : undefined,
+          state: isTwitchPresence ? 'Voice AEAD + DAVE E2EE' : undefined,
           application_id: this.gameId || '700136079562375258',
           timestamps: { start: this.startTime || Date.now() },
         },
