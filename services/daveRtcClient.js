@@ -720,6 +720,7 @@ class DaveVoiceConnection extends EventEmitter {
     this.destroyed = false;
     this.ready = false;
     this.closedIntentionally = false;
+    this.disconnectGraceTimer = null;
 
     this.lastSeq = -1;
     this.heartbeatTimer = null;
@@ -953,6 +954,7 @@ class DaveVoiceConnection extends EventEmitter {
       if (!this.ready) {
         this.emit('fatal', fatalErr);
       } else {
+        this.ready = false;
         this.emit('close', { code, reason: reasonStr });
       }
     });
@@ -1265,7 +1267,15 @@ class DaveVoiceConnection extends EventEmitter {
     dave.reinit();
   }
 
+  _clearDisconnectTimer() {
+    if (this.disconnectGraceTimer) {
+      clearTimeout(this.disconnectGraceTimer);
+      this.disconnectGraceTimer = null;
+    }
+  }
+
   _closeWebRtc() {
+    this._clearDisconnectTimer();
     if (this.pc) {
       try {
         this.pc.close();
@@ -1380,14 +1390,32 @@ class DaveVoiceConnection extends EventEmitter {
     }
 
     pc.onStateChange((state) => {
-      if (this.destroyed) return;
+      if (this.destroyed || this.closedIntentionally) return;
       this._markStage(`webrtc_${state}`);
       if (state === 'connected') {
+        this._clearDisconnectTimer();
         this._completeWebRtcReady();
-      } else if (state === 'failed') {
-        const err = new Error(`[${this.label}] WebRTC ICE/DTLS-SRTP kết nối thất bại (state=failed)`);
+      } else if (state === 'disconnected') {
+        if (!this.ready || this.disconnectGraceTimer) return;
+        this.logger(`[${this.label}] WebRTC ICE tạm gián đoạn (state=disconnected), chờ phục hồi tối đa 10s...`);
+        this.disconnectGraceTimer = setTimeout(() => {
+          this.disconnectGraceTimer = null;
+          if (this.destroyed || this.closedIntentionally || !this.ready) return;
+          this.ready = false;
+          this.logger(`[${this.label}] WebRTC quá thời gian gián đoạn 10s -> phát tín hiệu đóng để kết nối lại`);
+          this.emit('close', { code: 4016, reason: 'webrtc_disconnected_timeout' });
+        }, 10000);
+      } else if (state === 'failed' || state === 'closed') {
+        this._clearDisconnectTimer();
+        const reasonStr = `webrtc_${state}`;
+        const err = new Error(`[${this.label}] WebRTC ICE/DTLS-SRTP ngắt kết nối (${reasonStr})`);
         this.logger(err.message);
-        if (!this.ready) this.emit('fatal', err);
+        if (!this.ready) {
+          this.emit('fatal', err);
+        } else {
+          this.ready = false;
+          this.emit('close', { code: state === 'failed' ? 4016 : 1006, reason: reasonStr });
+        }
       }
     });
 

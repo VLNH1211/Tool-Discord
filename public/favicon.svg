@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <polygon points="10,4 54,4 60,10 60,54 54,60 10,60 4,54 4,10" fill="#05060b" stroke="#fcee0a" stroke-width="3.5"/>
+  <path d="M12 10H22M42 54H52" stroke="#00f0ff" stroke-width="2" stroke-linecap="square"/>
+  <polygon points="16,22 10,11 21,15" fill="#ff2a6d"/>
+  <polygon points="48,22 54,11 43,15" fill="#ff2a6d"/>
+  <polygon points="20,16 44,16 51,25 49,38 41,47 23,47 15,38 13,25" fill="#fcee0a"/>
+  <polygon points="29,19 35,19 34,25 30,25" fill="#05060b"/>
+  <polygon points="16,27 48,27 45,35 35,35 32,32 29,35 19,35" fill="#05060b"/>
+  <polygon points="19,29 29,30 27,34 20,33" fill="#00f0ff"/>
+  <polygon points="45,29 35,30 37,34 44,33" fill="#00f0ff"/>
+  <polygon points="32,29 34,31 32,33 30,31" fill="#ff2a6d"/>
+  <polygon points="30,37 34,37 33,40 31,40" fill="#05060b"/>
+  <rect x="24" y="42" width="3" height="5" fill="#05060b"/>
+  <rect x="30.5" y="42" width="3" height="5" fill="#05060b"/>
+  <rect x="37" y="42" width="3" height="5" fill="#05060b"/>
+  <polygon points="25,49 39,49 36,53 28,53" fill="#ff2a6d"/>
+</svg>

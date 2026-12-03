@@ -2330,7 +2330,7 @@ class App {
       const res = await fetch('/api/stream/spectate', { method: 'POST' });
       const data = await res.json();
       if (data.success) {
-        this.showToast('🎉 Đã kích hoạt Opcode 20 (STREAM_WATCH) cho nick phụ vào danh sách Spectators!', 'success');
+        this.showToast(data.message || '🎉 Đã kích hoạt Opcode 20 (STREAM_WATCH) cho nick phụ vào danh sách Spectators!', data.reconnecting ? 'warn' : 'success');
       } else {
         this.showToast(data.message || 'Chưa thể kích hoạt Spectator cho nick phụ.', 'error');
       }
@@ -2414,59 +2414,81 @@ class App {
         const aead = status.encryptionMode || 'aead';
         const daveVer = status.daveProtocolVersion ?? 0;
         if (daveVer > 0 && status.daveCanEncrypt) {
-          encIndicator.className = 'font-semibold text-emerald-400 font-mono text-right';
+          encIndicator.className = 'font-semibold text-[#05ffa1] font-mono text-right';
           encIndicator.textContent = `${aead} + DAVE v${daveVer} 🔒`;
         } else if (daveVer > 0) {
-          encIndicator.className = 'font-semibold text-amber-300 font-mono text-right';
+          encIndicator.className = 'font-semibold text-[#fcee0a] font-mono text-right';
           encIndicator.textContent = `${aead} + DAVE v${daveVer} (MLS Sync...)`;
         } else {
-          encIndicator.className = 'font-semibold text-cyan-300 font-mono text-right';
+          encIndicator.className = 'font-semibold text-[#00f0ff] font-mono text-right';
           encIndicator.textContent = `${aead} (No DAVE)`;
         }
       } else if (status.running) {
-        encIndicator.className = 'font-semibold text-amber-400 font-mono text-right';
+        encIndicator.className = 'font-semibold text-[#ffae00] font-mono text-right';
         encIndicator.textContent = 'Đang bắt tay AEAD/DAVE...';
       } else {
-        encIndicator.className = 'font-semibold text-gray-400 font-mono text-right';
+        encIndicator.className = 'font-semibold text-[#8ea0be] font-mono text-right';
         encIndicator.textContent = 'Chờ kết nối';
       }
     }
 
     if (streamerIndicator) {
       if (status.streamerState === 'streaming') {
-        streamerIndicator.className = 'font-semibold text-emerald-400 font-mono';
+        streamerIndicator.className = 'font-semibold text-[#05ffa1] font-mono';
         streamerIndicator.textContent = status.rtcConnected ? '● Go Live RTC + DAVE' : '● Đang Stream Go Live';
+      } else if (status.streamerState === 'reconnecting') {
+        streamerIndicator.className = 'font-semibold text-[#ffae00] font-mono animate-pulse';
+        streamerIndicator.textContent = '↻ Đang tự nối lại Streamer...';
       } else if (status.streamerState === 'connected') {
-        streamerIndicator.className = 'font-semibold text-blue-400 font-mono';
+        streamerIndicator.className = 'font-semibold text-[#00f0ff] font-mono';
         streamerIndicator.textContent = 'Đã vào phòng';
       } else if (status.streamerState === 'connecting' || status.streamerState === 'logging_in') {
-        streamerIndicator.className = 'font-semibold text-amber-400 font-mono';
+        streamerIndicator.className = 'font-semibold text-[#fcee0a] font-mono';
         streamerIndicator.textContent = 'Đang kết nối RTC...';
       } else if (status.streamerState === 'error') {
-        streamerIndicator.className = 'font-semibold text-rose-400 font-mono';
+        streamerIndicator.className = 'font-semibold text-[#ff84ab] font-mono';
         streamerIndicator.textContent = 'Lỗi kết nối';
       } else {
-        streamerIndicator.className = 'font-semibold text-gray-400 font-mono';
+        streamerIndicator.className = 'font-semibold text-[#8ea0be] font-mono';
         streamerIndicator.textContent = 'Chưa kết nối';
       }
     }
 
     if (viewerIndicator) {
+      const vTag = status.viewerUsername ? `@${status.viewerUsername} ` : '';
       if (status.viewerState === 'watching' || status.viewerState === 'connected') {
-        viewerIndicator.className = 'font-semibold text-emerald-400 font-mono';
-        viewerIndicator.textContent = status.viewerRtcConnected ? '● Đang xem (RTC+DAVE)' : '● Đã vào làm khán giả';
+        viewerIndicator.className = 'font-semibold text-[#05ffa1] font-mono';
+        viewerIndicator.textContent = status.viewerRtcConnected
+          ? `● ${vTag}Đang xem (RTC+DAVE)`
+          : `● ${vTag}Đã vào làm khán giả`;
+      } else if (status.viewerState === 'reconnecting') {
+        viewerIndicator.className = 'font-semibold text-[#ffae00] font-mono animate-pulse';
+        const attemptStr = status.viewerReconnectAttempts > 0 ? ` (#${status.viewerReconnectAttempts})` : '';
+        viewerIndicator.textContent = `↻ ${vTag}Đang tự vào lại phòng${attemptStr}...`;
       } else if (status.viewerState === 'connecting' || status.viewerState === 'logging_in') {
-        viewerIndicator.className = 'font-semibold text-amber-400 font-mono';
+        viewerIndicator.className = 'font-semibold text-[#fcee0a] font-mono';
         viewerIndicator.textContent = 'Đang kết nối RTC...';
       } else if (status.viewerState === 'disabled') {
-        viewerIndicator.className = 'font-semibold text-amber-300 font-mono';
+        viewerIndicator.className = 'font-semibold text-[#fcee0a] font-mono';
         viewerIndicator.textContent = 'Chờ vào thủ công';
       } else if (status.viewerState === 'error') {
-        viewerIndicator.className = 'font-semibold text-rose-400 font-mono';
+        viewerIndicator.className = 'font-semibold text-[#ff84ab] font-mono';
         viewerIndicator.textContent = 'Lỗi kết nối nick phụ';
       } else {
-        viewerIndicator.className = 'font-semibold text-gray-400 font-mono';
+        viewerIndicator.className = 'font-semibold text-[#8ea0be] font-mono';
         viewerIndicator.textContent = 'Chưa vào phòng';
+      }
+    }
+
+    if (status.running) {
+      const chInput = document.getElementById('streamChannelId');
+      if (chInput && !chInput.value.trim() && status.channelId) {
+        chInput.value = status.channelId;
+      }
+      const viewerSelect = document.getElementById('streamViewerAccountSelect');
+      if (viewerSelect && !viewerSelect.value && status.viewerUserId && Array.isArray(this.accounts)) {
+        const matched = this.accounts.find(a => String(a.userId) === String(status.viewerUserId));
+        if (matched) viewerSelect.value = matched.id;
       }
     }
 
@@ -2482,10 +2504,10 @@ class App {
     const liveGameIndicator = document.getElementById('streamLiveGameIndicator');
     if (liveGameIndicator) {
       if (status.running) {
-        liveGameIndicator.className = 'font-bold text-amber-300 font-mono';
+        liveGameIndicator.className = 'font-bold text-[#fcee0a] font-mono';
         liveGameIndicator.textContent = status.gameTitle || 'VALORANT';
       } else {
-        liveGameIndicator.className = 'font-semibold text-gray-400 font-mono';
+        liveGameIndicator.className = 'font-semibold text-[#8ea0be] font-mono';
         liveGameIndicator.textContent = 'Chưa phát';
       }
     }
