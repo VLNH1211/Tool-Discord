@@ -1,17 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <polygon points="10,4 54,4 60,10 60,54 54,60 10,60 4,54 4,10" fill="#05060b" stroke="#fcee0a" stroke-width="3.5"/>
-  <path d="M12 10H22M42 54H52" stroke="#00f0ff" stroke-width="2" stroke-linecap="square"/>
-  <polygon points="16,22 10,11 21,15" fill="#ff2a6d"/>
-  <polygon points="48,22 54,11 43,15" fill="#ff2a6d"/>
-  <polygon points="20,16 44,16 51,25 49,38 41,47 23,47 15,38 13,25" fill="#fcee0a"/>
-  <polygon points="29,19 35,19 34,25 30,25" fill="#05060b"/>
-  <polygon points="16,27 48,27 45,35 35,35 32,32 29,35 19,35" fill="#05060b"/>
-  <polygon points="19,29 29,30 27,34 20,33" fill="#00f0ff"/>
-  <polygon points="45,29 35,30 37,34 44,33" fill="#00f0ff"/>
-  <polygon points="32,29 34,31 32,33 30,31" fill="#ff2a6d"/>
-  <polygon points="30,37 34,37 33,40 31,40" fill="#05060b"/>
-  <rect x="24" y="42" width="3" height="5" fill="#05060b"/>
-  <rect x="30.5" y="42" width="3" height="5" fill="#05060b"/>
-  <rect x="37" y="42" width="3" height="5" fill="#05060b"/>
-  <polygon points="25,49 39,49 36,53 28,53" fill="#ff2a6d"/>
+  <polygon points="10,3 54,3 61,10 61,54 54,61 10,61 3,54 3,10" fill="#050507" stroke="#e6192e" stroke-width="3"/>
+  <path d="M12 9H24M40 55H52" stroke="#8fb5d9" stroke-width="2" stroke-linecap="square"/>
+  <!-- Crimson SAMURAI Flame Crown -->
+  <polygon points="16,24 12,12 19,17 24,8 29,16 35,6 39,17 46,9 48,18 53,13 49,25 46,20 18,20" fill="#e6192e"/>
+  <!-- Red Oni Face & Horn Cheek -->
+  <polygon points="18,20 46,20 49,33 43,43 21,43 15,33" fill="#e6192e"/>
+  <!-- Right Shadow Eye Socket + Crimson Pupil -->
+  <polygon points="34,25 45,23 44,33 35,33" fill="#050507"/>
+  <rect x="38" y="27" width="3" height="3" fill="#ff2a3c"/>
+  <!-- Asymmetric Cyberware Left Faceplate (Steel-Ice Chrome) -->
+  <polygon points="14,22 28,22 28,37 16,37 13,30" fill="#8fb5d9"/>
+  <rect x="17" y="26" width="7" height="7" fill="#050507"/>
+  <rect x="19" y="28" width="3" height="3" fill="#e6192e"/>
+  <!-- Nose Bridge Shadow -->
+  <polygon points="30,31 34,31 33,36 31,36" fill="#050507"/>
+  <!-- Steel-Ice Oni Tusks & Jaw -->
+  <polygon points="11,43 21,37 25,40 16,45" fill="#8fb5d9"/>
+  <polygon points="53,43 43,37 39,40 48,45" fill="#8fb5d9"/>
+  <polygon points="22,40 42,40 40,46 24,46" fill="#050507"/>
+  <rect x="25" y="40" width="3" height="4" fill="#8fb5d9"/>
+  <rect x="36" y="40" width="3" height="4" fill="#8fb5d9"/>
+  <!-- Crimson Oni Chin -->
+  <polygon points="20,46 44,46 39,53 25,53" fill="#e6192e"/>
+  <polygon points="28,46 36,46 34,49 30,49" fill="#050507"/>
 </svg>

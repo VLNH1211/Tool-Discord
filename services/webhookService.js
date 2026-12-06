@@ -174,7 +174,7 @@ class WebhookService {
             value: String(f.value || '--').slice(0, 1024),
             inline: Boolean(f.inline),
           })),
-          footer: { text: 'Discord Mission Control Suite v5.2 Cyberpunk' },
+          footer: { text: 'SAMURAI // Discord Mission Control Suite v6.0' },
           timestamp: new Date(now).toISOString(),
         },
       ],
@@ -205,10 +205,10 @@ class WebhookService {
         username: 'Night City HUD // Mission Control',
         embeds: [
           {
-            title: '⚡ KẾT NỐI WEBHOOK THÀNH CÔNG // SUITE v5.2',
+            title: '⚡ KẾT NỐI WEBHOOK THÀNH CÔNG // v6.0 SAMURAI',
             description:
               'Hệ thống cảnh báo qua Discord Webhook đã sẵn sàng. Bạn sẽ nhận thông báo tức thì khi cày xong Quest Orbs, Token 401 hoặc Stream Nick Phụ gặp sự cố.',
-            color: 0x00f0ff,
+            color: 0xe6192e,
             fields: [
               {
                 name: 'Trạng thái kích hoạt',
@@ -216,7 +216,7 @@ class WebhookService {
                 inline: true,
               },
             ],
-            footer: { text: 'Discord Mission Control Suite v5.2 Cyberpunk' },
+            footer: { text: 'SAMURAI // Discord Mission Control Suite v6.0' },
             timestamp: new Date().toISOString(),
           },
         ],

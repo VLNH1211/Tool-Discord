@@ -1,7 +1,7 @@
 {
   "name": "discord-activity-automator",
-  "version": "5.2.0",
-  "description": "Discord Activity Badges & Quests Automation Web Dashboard with Reverse-Engineered Science Telemetry (Suite v5.2 Cyberpunk)",
+  "version": "6.0.0",
+  "description": "SAMURAI // Night City Cyber-Deck Discord Activity Badges, Quests & Cloud Automation Suite v6.0",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

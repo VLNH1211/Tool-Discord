@@ -73,6 +73,12 @@ async function testDomParityAndUiFormatting() {
     assert(html.includes(`data-logfilter="${lf}"`), `Missing log filter button data-logfilter="${lf}"`);
   }
 
+  // Verify SAMURAI branding assets exist & are valid non-empty files
+  for (const relAsset of ['public/img/samurai-emblem.png', 'public/img/samurai-mark.png', 'public/favicon.svg']) {
+    const absAsset = path.join(ROOT, relAsset);
+    assert(fs.existsSync(absAsset) && fs.statSync(absAsset).size > 200, `Missing SAMURAI branding asset: ${relAsset}`);
+  }
+
   // 4. Verify Achievement count-based progress formatting (fixes 0s / 5s bug)
   const formatMock = {
     formatQuestSeconds(totalSec) {
@@ -490,10 +496,10 @@ async function testHttpRoutesInMemoryServer() {
     const baseUrl = `http://127.0.0.1:${port}`;
     const originHeader = { Origin: baseUrl };
 
-    // 1. /health reports v5.2.0
+    // 1. /health reports v6.0.0
     const healthRes = await axios.get(`${baseUrl}/health`);
     assert.strictEqual(healthRes.status, 200);
-    assert.strictEqual(healthRes.data.version, '5.2.0');
+    assert.strictEqual(healthRes.data.version, '6.0.0');
 
     // 2. Register web user (in memory) and keep session cookie
     const regRes = await axios.post(`${baseUrl}/api/auth/web/register`, {

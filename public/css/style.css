@@ -1,30 +1,38 @@
-/* Cyberpunk 2077 // Night City Netrunner HUD Design System */
+/* Cyberpunk 2077 // SAMURAI Crimson-Obsidian & Steel-Ice Design System (v6.0) */
 :root {
-  --cp-void: #05060b;
-  --cp-bg-1: #0b0f19;
-  --cp-bg-2: #101726;
-  --cp-bg-3: #161f33;
-  --cp-bg-hover: #1d2942;
+  --cp-void: #050507;
+  --cp-bg-1: #0b0c10;
+  --cp-bg-2: #12141b;
+  --cp-bg-3: #191c26;
+  --cp-bg-hover: #212533;
 
-  --cp-yellow: #fcee0a;
-  --cp-yellow-soft: rgba(252, 238, 10, 0.14);
-  --cp-cyan: #00f0ff;
-  --cp-cyan-soft: rgba(0, 240, 255, 0.14);
-  --cp-crimson: #ff2a6d;
-  --cp-crimson-soft: rgba(255, 42, 109, 0.15);
+  --cp-samurai: #e6192e;
+  --cp-samurai-bright: #ff2a3c;
+  --cp-samurai-soft: rgba(230, 25, 46, 0.16);
+  --cp-steel: #8fb5d9;
+  --cp-steel-bright: #b9d6f2;
+  --cp-steel-soft: rgba(143, 181, 217, 0.14);
+
+  /* Compatibility aliases cleanly mapped to SAMURAI palette */
+  --cp-yellow: #ff2a3c;
+  --cp-yellow-soft: rgba(255, 42, 60, 0.15);
+  --cp-cyan: #8fb5d9;
+  --cp-cyan-soft: rgba(143, 181, 217, 0.14);
+  --cp-crimson: #ff2e63;
+  --cp-crimson-soft: rgba(255, 46, 99, 0.16);
   --cp-emerald: #05ffa1;
   --cp-emerald-soft: rgba(5, 255, 161, 0.14);
-  --cp-amber: #ffae00;
-  --cp-amber-soft: rgba(255, 174, 0, 0.15);
+  --cp-amber: #ffaa00;
+  --cp-amber-soft: rgba(255, 170, 0, 0.16);
   --cp-purple: #b86bff;
 
-  --cp-text: #e4ecfa;
-  --cp-text-bright: #f8fbff;
-  --cp-text-muted: #8ea0be;
+  --cp-text: #dce4f0;
+  --cp-text-bright: #f4f7fb;
+  --cp-text-muted: #94a3b8;
 
-  --cp-border: rgba(0, 240, 255, 0.24);
-  --cp-border-subtle: rgba(142, 160, 190, 0.2);
-  --cp-code-bg: #04060c;
+  --cp-border: rgba(143, 181, 217, 0.22);
+  --cp-border-subtle: rgba(148, 163, 184, 0.16);
+  --cp-code-bg: #040406;
 
   --font-hud: 'Chakra Petch', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', 'Consolas', 'Courier New', monospace;
@@ -48,7 +56,7 @@ body {
   position: relative;
 }
 
-/* Tactical Night City Grid & Subtle Radial Neon Aura */
+/* Carbon-Obsidian Pixel-Weave Matrix & Samurai Crimson/Steel Ambient Aura */
 body::before {
   content: "";
   position: fixed;
@@ -57,27 +65,27 @@ body::before {
   pointer-events: none;
   background-color: var(--cp-void);
   background-image:
-    radial-gradient(ellipse 75% 45% at 15% 0%, rgba(0, 240, 255, 0.08), transparent 65%),
-    radial-gradient(ellipse 65% 45% at 88% 8%, rgba(252, 238, 10, 0.065), transparent 60%),
-    radial-gradient(ellipse 55% 40% at 50% 100%, rgba(255, 42, 109, 0.055), transparent 70%),
-    linear-gradient(to right, rgba(0, 240, 255, 0.032) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(0, 240, 255, 0.032) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 100% 100%, 44px 44px, 44px 44px;
+    radial-gradient(ellipse 70% 42% at 14% 0%, rgba(230, 25, 46, 0.11), transparent 64%),
+    radial-gradient(ellipse 62% 40% at 88% 6%, rgba(143, 181, 217, 0.08), transparent 62%),
+    radial-gradient(ellipse 58% 42% at 50% 100%, rgba(230, 25, 46, 0.07), transparent 72%),
+    linear-gradient(to right, rgba(143, 181, 217, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(143, 181, 217, 0.03) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 36px 36px, 36px 36px;
 }
 
-/* Ultra-subtle CRT Scanline Overlay (zero readability impact, disabled in LITE mode) */
+/* Ultra-subtle CRT Scanline Overlay (disabled in LITE mode or reduced motion) */
 body::after {
   content: "";
   position: fixed;
   inset: 0;
   z-index: 9000;
   pointer-events: none;
-  opacity: 0.035;
+  opacity: 0.028;
   background: repeating-linear-gradient(
     to bottom,
     transparent 0px,
     transparent 2px,
-    rgba(0, 240, 255, 0.45) 3px,
+    rgba(255, 255, 255, 0.45) 3px,
     transparent 4px
   );
 }
@@ -94,7 +102,7 @@ body.cp-fx-lite *::after {
 
 /* Visible Keyboard Accessibility Focus */
 *:focus-visible {
-  outline: 2px solid var(--cp-yellow);
+  outline: 2px solid var(--cp-samurai-bright);
   outline-offset: 2px;
 }
 
@@ -113,23 +121,23 @@ pre {
   font-variant-numeric: tabular-nums;
 }
 
-/* Neon Scrollbar */
+/* Obsidian-Crimson Scrollbar */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 ::-webkit-scrollbar-track {
-  background: #060810;
+  background: #060609;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(0, 240, 255, 0.28);
-  border: 1px solid rgba(0, 240, 255, 0.15);
+  background: rgba(143, 181, 217, 0.28);
+  border: 1px solid rgba(143, 181, 217, 0.15);
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(252, 238, 10, 0.55);
+  background: rgba(230, 25, 46, 0.65);
 }
 
-/* Chamfered Cyberpunk Geometry (use on cards, buttons, modals without overflowing popovers) */
+/* Chamfered Cyberpunk Geometry */
 .cp-chamfer {
   clip-path: polygon(
     0 0,
@@ -152,35 +160,35 @@ pre {
   );
 }
 
-/* HUD Surfaces */
+/* HUD Carbon Surfaces */
 .cp-panel {
-  background: linear-gradient(165deg, rgba(16, 23, 38, 0.96) 0%, rgba(11, 15, 25, 0.98) 100%);
-  border: 1px solid var(--cp-border);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(0, 240, 255, 0.12);
+  background: linear-gradient(168deg, rgba(18, 20, 27, 0.97) 0%, rgba(10, 11, 16, 0.99) 100%);
+  border: 1px solid rgba(143, 181, 217, 0.22);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   position: relative;
 }
 
 .cp-card {
-  background: rgba(16, 23, 38, 0.88);
-  border: 1px solid rgba(0, 240, 255, 0.2);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  background: rgba(16, 18, 25, 0.92);
+  border: 1px solid rgba(143, 181, 217, 0.16);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
   position: relative;
   transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
 }
 
 .cp-card:hover {
-  border-color: rgba(0, 240, 255, 0.48);
-  box-shadow: 0 10px 28px rgba(0, 240, 255, 0.08);
+  border-color: rgba(255, 42, 60, 0.45);
+  box-shadow: 0 10px 28px rgba(230, 25, 46, 0.1);
 }
 
 .cp-module-banner {
-  background: linear-gradient(120deg, rgba(16, 23, 38, 0.96) 0%, rgba(11, 15, 25, 0.98) 65%, rgba(0, 240, 255, 0.06) 100%);
-  border: 1px solid rgba(0, 240, 255, 0.28);
-  border-left: 4px solid var(--cp-yellow);
-  box-shadow: inset 0 1px 0 rgba(252, 238, 10, 0.14);
+  background: linear-gradient(120deg, rgba(28, 15, 20, 0.95) 0%, rgba(14, 16, 22, 0.98) 58%, rgba(143, 181, 217, 0.06) 100%);
+  border: 1px solid rgba(255, 42, 60, 0.3);
+  border-left: 4px solid var(--cp-samurai-bright);
+  box-shadow: inset 0 1px 0 rgba(255, 42, 60, 0.14);
 }
 
-/* HUD Targeting Corner Brackets */
+/* HUD Targeting Corner Brackets (Crimson Top-Left / Steel-Ice Bottom-Right) */
 .cp-reticle {
   position: relative;
 }
@@ -195,82 +203,97 @@ pre {
 .cp-reticle::before {
   top: -1px;
   left: -1px;
-  border-top: 2px solid var(--cp-yellow);
-  border-left: 2px solid var(--cp-yellow);
+  border-top: 2px solid var(--cp-samurai-bright);
+  border-left: 2px solid var(--cp-samurai-bright);
 }
 .cp-reticle::after {
   bottom: -1px;
   right: -1px;
-  border-bottom: 2px solid var(--cp-cyan);
-  border-right: 2px solid var(--cp-cyan);
+  border-bottom: 2px solid var(--cp-steel);
+  border-right: 2px solid var(--cp-steel);
 }
 
-/* Signature Hazard Stripe Accent (for Overclock / Turbo Panels) */
+/* Signature SAMURAI Crimson-Obsidian Stage Hazard Stripe */
 .cp-hazard-bar {
   height: 5px;
   background: repeating-linear-gradient(
     -45deg,
-    #fcee0a 0px,
-    #fcee0a 10px,
-    #05060b 10px,
-    #05060b 20px
+    #e6192e 0px,
+    #e6192e 10px,
+    #050507 10px,
+    #050507 20px
   );
-  opacity: 0.92;
+  opacity: 0.95;
 }
 
 /* Action Buttons */
-.cp-btn-yellow {
-  background: linear-gradient(135deg, #fcee0a 0%, #f5d300 100%);
-  color: #05060b;
+/* Primary SAMURAI Crimson CTA (preserved .cp-btn-yellow class for seamless compat) */
+.cp-btn-yellow,
+.cp-btn-samurai {
+  background: linear-gradient(135deg, #e6192e 0%, #b81124 100%);
+  color: #ffffff;
   font-weight: 700;
-  border: 1px solid #fff675;
-  box-shadow: 0 0 18px rgba(252, 238, 10, 0.24);
+  border: 1px solid rgba(255, 118, 130, 0.65);
+  box-shadow: 0 0 18px rgba(230, 25, 46, 0.32);
   transition: transform 0.15s ease, box-shadow 0.2s ease, filter 0.15s ease;
 }
-.cp-btn-yellow:hover:not(:disabled) {
-  filter: brightness(1.06);
-  box-shadow: 0 0 24px rgba(252, 238, 10, 0.45);
+.cp-btn-yellow:hover:not(:disabled),
+.cp-btn-samurai:hover:not(:disabled) {
+  filter: brightness(1.08);
+  box-shadow: 0 0 24px rgba(255, 42, 60, 0.55);
   transform: translateY(-1px);
 }
-.cp-btn-yellow:disabled {
+.cp-btn-yellow:disabled,
+.cp-btn-samurai:disabled {
   opacity: 0.42;
   cursor: not-allowed;
   box-shadow: none;
 }
 
-.cp-btn-cyan {
-  background: rgba(0, 240, 255, 0.12);
-  color: #8bf9ff;
+/* Secondary Steel-Ice Chrome Action Button (preserved .cp-btn-cyan class) */
+.cp-btn-cyan,
+.cp-btn-steel {
+  background: rgba(143, 181, 217, 0.13);
+  color: #d6e9fa;
   font-weight: 700;
-  border: 1px solid rgba(0, 240, 255, 0.45);
-  box-shadow: 0 0 14px rgba(0, 240, 255, 0.12);
+  border: 1px solid rgba(143, 181, 217, 0.45);
+  box-shadow: 0 0 14px rgba(143, 181, 217, 0.1);
   transition: background-color 0.15s ease, box-shadow 0.2s ease, color 0.15s ease, transform 0.15s ease;
 }
-.cp-btn-cyan:hover:not(:disabled) {
-  background: rgba(0, 240, 255, 0.22);
+.cp-btn-cyan:hover:not(:disabled),
+.cp-btn-steel:hover:not(:disabled) {
+  background: rgba(143, 181, 217, 0.24);
   color: #ffffff;
-  box-shadow: 0 0 20px rgba(0, 240, 255, 0.3);
+  border-color: rgba(185, 214, 242, 0.72);
+  box-shadow: 0 0 20px rgba(143, 181, 217, 0.28);
   transform: translateY(-1px);
 }
-.cp-btn-cyan:disabled {
+.cp-btn-cyan:disabled,
+.cp-btn-steel:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
 
-.cp-btn-crimson {
-  background: linear-gradient(135deg, #ff2a6d 0%, #d91656 100%);
-  color: #ffffff;
+/* Destructive / Stop Action (visually distinct Obsidian-bordered Alert vs Primary solid CTA) */
+.cp-btn-crimson,
+.cp-btn-danger {
+  background: rgba(34, 9, 15, 0.94);
+  color: #ff9eb5;
   font-weight: 700;
-  border: 1px solid rgba(255, 128, 170, 0.55);
-  box-shadow: 0 0 16px rgba(255, 42, 109, 0.28);
-  transition: filter 0.15s ease, box-shadow 0.2s ease, transform 0.15s ease;
+  border: 1px solid rgba(255, 46, 99, 0.58);
+  box-shadow: 0 0 14px rgba(255, 46, 99, 0.14);
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.2s ease, transform 0.15s ease;
 }
-.cp-btn-crimson:hover:not(:disabled) {
-  filter: brightness(1.1);
-  box-shadow: 0 0 24px rgba(255, 42, 109, 0.48);
+.cp-btn-crimson:hover:not(:disabled),
+.cp-btn-danger:hover:not(:disabled) {
+  background: linear-gradient(135deg, #ff2e63 0%, #c81042 100%);
+  color: #ffffff;
+  border-color: rgba(255, 138, 168, 0.75);
+  box-shadow: 0 0 22px rgba(255, 46, 99, 0.45);
   transform: translateY(-1px);
 }
-.cp-btn-crimson:disabled {
+.cp-btn-crimson:disabled,
+.cp-btn-danger:disabled {
   opacity: 0.4;
   cursor: not-allowed;
   box-shadow: none;
@@ -297,25 +320,25 @@ pre {
 
 /* Inputs & Controls */
 .cp-input {
-  background-color: #070a12;
-  border: 1px solid rgba(0, 240, 255, 0.26);
+  background-color: #07080c;
+  border: 1px solid rgba(143, 181, 217, 0.26);
   color: var(--cp-text-bright);
   transition: border-color 0.18s ease, box-shadow 0.18s ease;
 }
 .cp-input::placeholder {
-  color: #6b7d9e;
+  color: #6b768a;
 }
 .cp-input:focus {
   outline: none;
-  border-color: var(--cp-cyan);
-  box-shadow: 0 0 0 1px rgba(0, 240, 255, 0.35), 0 0 14px rgba(0, 240, 255, 0.18);
+  border-color: var(--cp-samurai-bright);
+  box-shadow: 0 0 0 1px rgba(255, 42, 60, 0.35), 0 0 14px rgba(230, 25, 46, 0.22);
 }
 
-/* Segmented Kiroshi HUD Progress Bar */
+/* Segmented Steel-Crimson Progress Bar */
 .cp-progress-track {
   position: relative;
-  background-color: #060810;
-  border: 1px solid rgba(0, 240, 255, 0.28);
+  background-color: #06070a;
+  border: 1px solid rgba(143, 181, 217, 0.28);
   overflow: hidden;
 }
 
@@ -328,16 +351,16 @@ pre {
     90deg,
     transparent 0px,
     transparent 12px,
-    rgba(5, 6, 11, 0.55) 12px,
-    rgba(5, 6, 11, 0.55) 14px
+    rgba(5, 5, 7, 0.6) 12px,
+    rgba(5, 5, 7, 0.6) 14px
   );
 }
 
 .progress-fill,
 .cp-progress-fill {
   transition: width 0.4s cubic-bezier(0.22, 1, 0.36, 1);
-  background: linear-gradient(90deg, #00f0ff 0%, #38bdf8 42%, #fcee0a 78%, #05ffa1 100%);
-  box-shadow: 0 0 14px rgba(0, 240, 255, 0.45);
+  background: linear-gradient(90deg, #7dd3fc 0%, #cbd5e1 46%, #ff2a3c 82%, #ff6b7a 100%);
+  box-shadow: 0 0 14px rgba(255, 42, 60, 0.45);
 }
 
 .progress-fill-animated {
@@ -353,25 +376,27 @@ pre {
 
 /* Glow & Text Highlights */
 .cp-glow-cyan {
-  box-shadow: 0 0 18px rgba(0, 240, 255, 0.28);
+  box-shadow: 0 0 18px rgba(143, 181, 217, 0.28);
 }
-.cp-glow-yellow {
-  box-shadow: 0 0 18px rgba(252, 238, 10, 0.28);
+.cp-glow-yellow,
+.cp-glow-crimson {
+  box-shadow: 0 0 20px rgba(230, 25, 46, 0.35);
 }
 .cp-text-glow-cyan {
-  text-shadow: 0 0 12px rgba(0, 240, 255, 0.45);
+  text-shadow: 0 0 12px rgba(143, 181, 217, 0.42);
 }
-.cp-text-glow-yellow {
-  text-shadow: 0 0 12px rgba(252, 238, 10, 0.4);
+.cp-text-glow-yellow,
+.cp-text-glow-crimson {
+  text-shadow: 0 0 14px rgba(255, 42, 60, 0.52);
 }
 
 /* Terminal & Netwatch Log Console */
 .terminal-window {
   font-family: var(--font-mono);
   font-size: 12.5px;
-  background: linear-gradient(180deg, #04060c 0%, #070b14 100%);
-  color: #cfe0ff;
-  border-top: 1px solid rgba(0, 240, 255, 0.25);
+  background: linear-gradient(180deg, #040406 0%, #08090d 100%);
+  color: #d6e0f0;
+  border-top: 1px solid rgba(143, 181, 217, 0.22);
 }
 
 .log-entry {
@@ -383,7 +408,7 @@ pre {
   transition: background-color 0.15s;
 }
 .log-entry:hover {
-  background-color: rgba(0, 240, 255, 0.06);
+  background-color: rgba(255, 42, 60, 0.06);
 }
 
 .log-badge {
@@ -403,19 +428,19 @@ pre {
   border: 1px solid rgba(5, 255, 161, 0.42);
 }
 .badge-ERROR {
-  background: var(--cp-crimson-soft);
-  color: #ff5c8d;
-  border: 1px solid rgba(255, 42, 109, 0.45);
+  background: rgba(255, 46, 99, 0.18);
+  color: #ff7a98;
+  border: 1px solid rgba(255, 46, 99, 0.5);
 }
 .badge-WARN {
   background: var(--cp-amber-soft);
-  color: #fcee0a;
-  border: 1px solid rgba(252, 238, 10, 0.45);
+  color: #ffb830;
+  border: 1px solid rgba(255, 170, 0, 0.48);
 }
 .badge-INFO {
-  background: var(--cp-cyan-soft);
-  color: #00f0ff;
-  border: 1px solid rgba(0, 240, 255, 0.42);
+  background: var(--cp-steel-soft);
+  color: #9ec9f2;
+  border: 1px solid rgba(143, 181, 217, 0.42);
 }
 .badge-SCIENCE {
   background: rgba(184, 107, 255, 0.16);
@@ -423,14 +448,14 @@ pre {
   border: 1px solid rgba(184, 107, 255, 0.42);
 }
 .badge-DIVERSITY {
-  background: rgba(56, 189, 248, 0.16);
-  color: #5eead4;
-  border: 1px solid rgba(56, 189, 248, 0.42);
+  background: rgba(143, 181, 217, 0.18);
+  color: #bae6fd;
+  border: 1px solid rgba(143, 181, 217, 0.45);
 }
 .badge-QUEST {
-  background: rgba(252, 238, 10, 0.16);
-  color: #fcee0a;
-  border: 1px solid rgba(252, 238, 10, 0.45);
+  background: rgba(255, 170, 0, 0.16);
+  color: #ffc247;
+  border: 1px solid rgba(255, 170, 0, 0.48);
 }
 .badge-GATEWAY {
   background: rgba(5, 255, 161, 0.16);
@@ -450,7 +475,7 @@ pre {
 
 /* Modals Backdrop */
 .modal-backdrop {
-  background-color: rgba(3, 5, 10, 0.84);
+  background-color: rgba(3, 3, 5, 0.86);
   backdrop-filter: blur(8px);
 }
 
