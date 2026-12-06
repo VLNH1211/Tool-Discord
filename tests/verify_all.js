@@ -923,6 +923,152 @@ async function testWebRtcSsrcAndDaveUpgrade() {
   logPass('WebRTC SSRC/RTX signaling, a=recvonly SFU delivery, dynamic Viewer op:12 RX & DAVE epoch upgrade');
 }
 
+async function testStreamScienceAndPreviewTelemetry() {
+  const realDiscordClient = require('../services/discordClient');
+  const StreamService = require('../services/streamService');
+
+  // 1. Direct helper checks on discordClient.createStreamScienceEvents
+  const baseCtx = {
+    guildId: '111222333',
+    channelId: '444555666',
+    streamKey: 'guild:111222333:444555666:999',
+    mediaSessionId: 'ms_stream_1',
+    rtcConnectionId: 'rtc_stream_1',
+    voiceMediaSessionId: 'ms_voice_1',
+    voiceRtcConnectionId: 'rtc_voice_1',
+    applicationId: '700136079562375258',
+    gameTitle: 'VALORANT',
+    resolution: 720,
+    frameRate: 30,
+    numViewers: 1,
+    maxViewers: 2,
+    durationSeconds: 3650,
+  };
+
+  const startedEvents = realDiscordClient.createStreamScienceEvents('started', baseCtx);
+  assert.strictEqual(startedEvents.length, 2);
+  assert.strictEqual(startedEvents[0].type, 'media_session_joined');
+  assert.strictEqual(startedEvents[0].properties.media_session_id, 'ms_voice_1');
+  assert.strictEqual(startedEvents[1].type, 'video_stream_started');
+  assert.strictEqual(startedEvents[1].properties.stream_key, baseCtx.streamKey);
+  assert.strictEqual(startedEvents[1].properties.num_viewers, 1);
+
+  const hbEvents = realDiscordClient.createStreamScienceEvents('heartbeat', baseCtx);
+  assert.strictEqual(hbEvents.length, 1);
+  assert.strictEqual(hbEvents[0].type, 'video_stream_heartbeat');
+  assert.strictEqual(hbEvents[0].properties.duration, 3650);
+  assert.strictEqual(hbEvents[0].properties.max_viewers, 2);
+
+  const endedEvents = realDiscordClient.createStreamScienceEvents('ended', {
+    ...baseCtx,
+    exitReason: 'user_closed',
+  });
+  assert.strictEqual(endedEvents.length, 1);
+  assert.strictEqual(endedEvents[0].type, 'video_stream_ended');
+  assert.strictEqual(endedEvents[0].properties.exit_reason, 'user_closed');
+  assert.strictEqual(endedEvents[0].properties.duration, 3650);
+
+  // 2. Integrated StreamService lifecycle with mocked discordClient
+  const previewCalls = [];
+  const scienceCalls = [];
+  const mockDiscordClient = {
+    async getCurrentUser() {
+      return { success: true, data: { id: '999', analytics_token: 'ana_tok_test' } };
+    },
+    async postStreamPreview(token, streamKey, thumbnailDataUri) {
+      previewCalls.push({ token, streamKey, thumbnailDataUri });
+      return { success: true, status: 200 };
+    },
+    createStreamScienceEvents: realDiscordClient.createStreamScienceEvents.bind(realDiscordClient),
+    async sendScienceEvents(token, analyticsToken, events) {
+      scienceCalls.push({ token, analyticsToken, events });
+      return { success: true, status: 204 };
+    },
+  };
+
+  const stream = new StreamService();
+  stream.discordClient = mockDiscordClient;
+  stream.isRunning = true;
+  stream.streamerToken = 'streamer_tok_qa';
+  stream.guildId = '111222333';
+  stream.channelId = '444555666';
+  stream.streamKey = 'guild:111222333:444555666:999';
+  stream.startTime = Date.now() - 4000;
+  stream.streamRtc = {
+    ready: true,
+    mediaSessionId: 'ms_stream_qa',
+    rtcConnectionId: 'rtc_stream_qa',
+    addConnectedClients() {},
+    sendH264AccessUnit() { return true; },
+    getStatus: () => ({ ready: true }),
+    destroy() {},
+  };
+  stream.voiceRtc = {
+    ready: true,
+    mediaSessionId: 'ms_voice_qa',
+    rtcConnectionId: 'rtc_voice_qa',
+    addConnectedClients() {},
+    getStatus: () => ({ ready: true }),
+    destroy() {},
+  };
+
+  await stream._initStreamScienceAndPreview();
+  assert.strictEqual(stream.streamPreviewUploaded, true, 'Preview JPEG must be marked uploaded');
+  assert.strictEqual(previewCalls.length, 1);
+  assert(previewCalls[0].thumbnailDataUri.startsWith('data:image/jpeg;base64,/9j/'), 'Preview payload must be valid JPEG Data URI');
+  assert.strictEqual(scienceCalls.length, 1);
+  assert.deepStrictEqual(
+    scienceCalls[0].events.map((e) => e.type),
+    ['media_session_joined', 'video_stream_started']
+  );
+  assert(stream.scienceHeartbeatTimer, 'scienceHeartbeatTimer must be scheduled');
+
+  // Viewer joins -> updates maxViewers & triggers immediate heartbeat with num_viewers >= 1
+  stream._updateWatchersFromList(['200000000000000002']);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.strictEqual(stream.maxViewers, 1);
+  assert(
+    scienceCalls.some((c) => c.events.some((e) => e.type === 'video_stream_heartbeat' && e.properties.num_viewers >= 1)),
+    'Joining viewer must immediately dispatch video_stream_heartbeat with num_viewers >= 1'
+  );
+
+  // stopStream remains synchronous and dispatches video_stream_ended + clears heartbeat timer
+  const stopRes = stream.stopStream();
+  assert.strictEqual(stopRes.success, true);
+  assert.strictEqual(stream.scienceHeartbeatTimer, null, 'stopStream must clear scienceHeartbeatTimer');
+  await new Promise((r) => setTimeout(r, 20));
+  const endedCall = scienceCalls.find((c) => c.events.some((e) => e.type === 'video_stream_ended'));
+  assert(endedCall, 'stopStream must dispatch video_stream_ended telemetry');
+  const endedEvt = endedCall.events.find((e) => e.type === 'video_stream_ended');
+  assert.strictEqual(endedEvt.properties.exit_reason, 'user_closed');
+  assert.strictEqual(endedEvt.properties.max_viewers, 1);
+
+  // 3. Missing analytics_token degrades gracefully without throwing
+  const logsNoAna = [];
+  const streamNoAna = new StreamService();
+  streamNoAna.onLog = (m) => logsNoAna.push(m);
+  streamNoAna.isRunning = true;
+  streamNoAna.streamerToken = 'tok_no_ana';
+  streamNoAna.streamKey = 'guild:1:2:3';
+  streamNoAna.discordClient = {
+    async getCurrentUser() {
+      return { success: true, data: { id: '3', analytics_token: null } };
+    },
+    async postStreamPreview() {
+      return { success: true, status: 200 };
+    },
+    createStreamScienceEvents: realDiscordClient.createStreamScienceEvents.bind(realDiscordClient),
+    async sendScienceEvents() {
+      throw new Error('Should not send science events without analytics_token');
+    },
+  };
+  await streamNoAna._initStreamScienceAndPreview();
+  assert(logsNoAna.some((l) => l.includes('analytics_token')), 'Missing analytics_token should log a clear Data & Privacy warning');
+  streamNoAna.stopStream();
+
+  logPass('Stream Go Live Science lifecycle (/api/v9/science), JPEG preview upload & viewer tracking telemetry');
+}
+
 async function main() {
   try {
     await testDomParityAndUiFormatting();
@@ -930,6 +1076,7 @@ async function main() {
     await testWebhookServiceValidationAndDelivery();
     await testDaveStatsAndStreamWatchdog();
     await testWebRtcSsrcAndDaveUpgrade();
+    await testStreamScienceAndPreviewTelemetry();
     await testQuestAutopilotVnFilterSafetyAndWebhooks();
     await testHttpRoutesInMemoryServer();
     console.log('\nALL_SUITE_V52_TESTS_PASSED');

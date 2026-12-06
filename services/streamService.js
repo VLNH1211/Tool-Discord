@@ -4,6 +4,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { Client } = require('discord.js-selfbot-v13');
 const ffmpegPath = require('ffmpeg-static');
+const discordClient = require('./discordClient');
 const {
   DaveVoiceConnection,
   SUPPORTED_ENCRYPTION_MODES,
@@ -13,6 +14,10 @@ const {
 } = require('./daveRtcClient');
 
 const execFileAsync = promisify(execFile);
+
+// Valid 16x16 black JPEG Data URI fallback used when posting Go Live stream preview thumbnails
+const DEFAULT_ECO_PREVIEW_JPEG_URI =
+  'data:image/jpeg;base64,/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYwLjMxLjEwMgD/2wBDAAgUFBcUFxsbGxsbGyAeICEhISAgICAhISEkJCQqKiokJCQhISQkKCgqKi4vLisrKisvLzIyMjw8OTlGRkhWVmf/xABLAAEBAAAAAAAAAAAAAAAAAAAACAEBAAAAAAAAAAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAABEBAAAAAAAAAAAAAAAAAAAAAP/AABEIABAAEAMBIgACEQADEQD/2gAMAwEAAhEDEQA/AJ/AB//Z';
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -44,9 +49,17 @@ class StreamService {
     this.streamerClient = null;
     this.viewerClient = null;
     this.streamerToken = null;
+    this.streamerAnalyticsToken = null;
     this.viewerToken = null;
     this.viewerUserId = null;
     this.viewerUsername = null;
+    this.discordClient = discordClient;
+    this.previewThumbnailUri = DEFAULT_ECO_PREVIEW_JPEG_URI;
+    this.maxViewers = 0;
+    this.scienceEventsSent = 0;
+    this.lastScienceOk = null;
+    this.streamPreviewUploaded = false;
+    this._viewerScienceNotified = false;
 
     this.voiceRtc = null;
     this.streamRtc = null;
@@ -58,6 +71,7 @@ class StreamService {
 
     this.mediaLoopTimer = null;
     this.opusLoopTimer = null;
+    this.scienceHeartbeatTimer = null;
     this.pingInterval = null;
     this.spectatorRefreshInterval = null;
     this.viewerReconnectTimer = null;
@@ -136,6 +150,10 @@ class StreamService {
       rtcEndpoint: null,
       udpPacketsSent: 0,
       videoFramesSent: 0,
+      scienceEventsSent: 0,
+      lastScienceOk: null,
+      streamPreviewUploaded: false,
+      maxViewers: 0,
     };
 
     this.onStatusChange = null;
@@ -192,6 +210,141 @@ class StreamService {
       (viewerVoiceStat?.udpPacketsSent || 0);
     this.status.videoFramesSent = streamStat?.videoFramesSent || 0;
     this.status.viewerVideoPacketsReceived = viewerStat?.videoPacketsReceived || 0;
+    this.status.scienceEventsSent = this.scienceEventsSent || 0;
+    this.status.lastScienceOk = this.lastScienceOk;
+    this.status.streamPreviewUploaded = Boolean(this.streamPreviewUploaded);
+    this.status.maxViewers = this.maxViewers || 0;
+  }
+
+  _getCurrentViewerCount() {
+    let specCount = 0;
+    for (const s of this.spectators.values()) {
+      if (!s.isMainStreamer && (s.watching || s.isWatching)) {
+        specCount++;
+      }
+    }
+    const count = Math.max(this.activeWatcherIds.size, specCount);
+    if (count > this.maxViewers) {
+      this.maxViewers = count;
+    }
+    return count;
+  }
+
+  _buildStreamScienceContext(overrides = {}) {
+    const numViewers =
+      overrides.numViewers !== undefined ? Number(overrides.numViewers) : this._getCurrentViewerCount();
+    const maxViewers = Math.max(this.maxViewers || 0, numViewers);
+    return {
+      guildId: this.guildId,
+      channelId: this.channelId,
+      streamKey: this.streamKey,
+      mediaSessionId: this.streamRtc?.mediaSessionId || null,
+      rtcConnectionId: this.streamRtc?.rtcConnectionId || null,
+      voiceMediaSessionId: this.voiceRtc?.mediaSessionId || null,
+      voiceRtcConnectionId: this.voiceRtc?.rtcConnectionId || null,
+      applicationId: this.gameId,
+      gameTitle: this.gameTitle,
+      resolution: 720,
+      frameRate: 30,
+      numViewers,
+      maxViewers,
+      durationSeconds: this.startTime ? Math.floor((Date.now() - this.startTime) / 1000) : 0,
+      ...overrides,
+    };
+  }
+
+  async _uploadStreamPreview() {
+    if (!this.isRunning || !this.streamerToken || !this.streamKey) return false;
+    try {
+      const wasUploaded = this.streamPreviewUploaded;
+      const res = await this.discordClient.postStreamPreview(
+        this.streamerToken,
+        this.streamKey,
+        this.previewThumbnailUri || DEFAULT_ECO_PREVIEW_JPEG_URI
+      );
+      if (res?.success) {
+        this.streamPreviewUploaded = true;
+        if (!wasUploaded) {
+          this.log('🖼️ Đã gửi ảnh Stream Preview (/streams/preview) lên Discord thành công.');
+        }
+        this.emitStatus();
+        return true;
+      }
+      this.log(`⚠️ Upload Stream Preview chưa thành công (${res?.status || 'no_status'}: ${res?.message || 'unknown'})`, 'warn');
+      return false;
+    } catch (err) {
+      this.log(`⚠️ Lỗi upload Stream Preview: ${err.message}`, 'warn');
+      return false;
+    }
+  }
+
+  async _sendStreamScience(phase, { snapshot = null, exitReason = null } = {}) {
+    const token = snapshot?.token || this.streamerToken;
+    const analyticsToken = snapshot?.analyticsToken || this.streamerAnalyticsToken;
+    if (!token || !analyticsToken) return false;
+    try {
+      const ctx = snapshot?.ctx || this._buildStreamScienceContext({ exitReason });
+      const events = this.discordClient.createStreamScienceEvents(phase, ctx);
+      if (!events || events.length === 0) return false;
+      const res = await this.discordClient.sendScienceEvents(token, analyticsToken, events);
+      const ok = Boolean(res?.success);
+      if (!snapshot || this.isRunning) {
+        this.lastScienceOk = ok;
+        if (ok) {
+          this.scienceEventsSent += events.length;
+        }
+        this.emitStatus();
+      }
+      return ok;
+    } catch {
+      if (!snapshot || this.isRunning) {
+        this.lastScienceOk = false;
+        this.emitStatus();
+      }
+      return false;
+    }
+  }
+
+  async _initStreamScienceAndPreview() {
+    if (!this.isRunning || !this.streamerToken) return;
+    if (this.scienceHeartbeatTimer) {
+      clearInterval(this.scienceHeartbeatTimer);
+      this.scienceHeartbeatTimer = null;
+    }
+
+    try {
+      const profileRes = await this.discordClient.getCurrentUser(this.streamerToken);
+      if (!this.isRunning) return;
+
+      this.streamerAnalyticsToken = profileRes?.data?.analytics_token || null;
+      if (!this.streamerAnalyticsToken) {
+        this.log(
+          '⚠️ Không lấy được analytics_token của acc Streamer — hãy kiểm tra bật "Use data to personalize my Discord experience" trong Discord Settings -> Data & Privacy để Discord tính giờ huy hiệu Stream!',
+          'warn'
+        );
+      }
+
+      await this._uploadStreamPreview();
+      if (!this.isRunning) return;
+
+      if (this.streamerAnalyticsToken) {
+        const ok = await this._sendStreamScience('started');
+        if (ok) {
+          this.log('📡 Đã gửi Science Go Live telemetry (started + thumbnail preview) tới Discord.');
+        }
+      }
+
+      if (!this.isRunning) return;
+      this.scienceHeartbeatTimer = setInterval(() => {
+        if (!this.isRunning || !this.streamRtc?.ready) return;
+        if (this.streamerAnalyticsToken) {
+          this._sendStreamScience('heartbeat').catch(() => {});
+        }
+        this._uploadStreamPreview().catch(() => {});
+      }, 300000);
+    } catch (err) {
+      this.log(`⚠️ Khởi tạo Go Live Science telemetry gặp lỗi nhỏ: ${err.message}`, 'warn');
+    }
   }
 
   _upsertSpectator(uid, userLike = null, overrides = {}) {
@@ -331,6 +484,28 @@ class StreamService {
     this.h264AccessUnits = aus;
     this.frameCursor = 0;
     this.log(`Đã nạp ${aus.length} H.264 Eco Access Units (${raw.length} bytes — Siêu tiết kiệm <2 MB/h)`);
+
+    // Ensure cached static-black JPEG preview matches 320x192 stream dimensions
+    const previewPath = path.join(assetDir, 'stream_preview_eco.jpg');
+    try {
+      if ((!fs.existsSync(previewPath) || fs.statSync(previewPath).size < 100) && ffmpegPath) {
+        await execFileAsync(ffmpegPath, [
+          '-y',
+          '-f', 'lavfi',
+          '-i', 'color=c=black:s=320x192:d=0.1',
+          '-frames:v', '1',
+          '-f', 'mjpeg',
+          '-q:v', '8',
+          previewPath,
+        ]);
+      }
+      if (fs.existsSync(previewPath) && fs.statSync(previewPath).size >= 100) {
+        const jpgBuf = fs.readFileSync(previewPath);
+        this.previewThumbnailUri = `data:image/jpeg;base64,${jpgBuf.toString('base64')}`;
+      }
+    } catch {
+      this.previewThumbnailUri = DEFAULT_ECO_PREVIEW_JPEG_URI;
+    }
   }
 
   _groupH264BufferIntoAccessUnits(annexBBuf) {
@@ -396,6 +571,12 @@ class StreamService {
 
     this.isRunning = true;
     this.streamerToken = String(streamerToken).trim();
+    this.streamerAnalyticsToken = null;
+    this.maxViewers = 0;
+    this.scienceEventsSent = 0;
+    this.lastScienceOk = null;
+    this.streamPreviewUploaded = false;
+    this._viewerScienceNotified = false;
     const cleanViewerToken = viewerToken ? String(viewerToken).trim() : null;
     this.viewerToken = (cleanViewerToken && cleanViewerToken !== this.streamerToken) ? cleanViewerToken : null;
     this.channelId = cleanChannelId;
@@ -448,6 +629,10 @@ class StreamService {
       rtcEndpoint: null,
       udpPacketsSent: 0,
       videoFramesSent: 0,
+      scienceEventsSent: 0,
+      lastScienceOk: null,
+      streamPreviewUploaded: false,
+      maxViewers: 0,
     };
     this.emitStatus();
 
@@ -727,6 +912,7 @@ class StreamService {
     this.log(
       `✅ Streamer Go Live AEAD+DAVE thành công! mode=${streamRtc.encryptionMode}, dave_v=${streamRtc.daveProtocolVersion}, streamKey=${this.streamKey}`
     );
+    this._initStreamScienceAndPreview().catch(() => {});
   }
 
   _scheduleStreamerRecovery(reason = 'unknown', delayMs = 2500, { forceRelogin = false } = {}) {
@@ -951,6 +1137,11 @@ class StreamService {
         watching: true,
       });
     }
+    const viewerCount = this._getCurrentViewerCount();
+    if (viewerCount >= 1 && !this._viewerScienceNotified && this.streamerAnalyticsToken && this.isRunning) {
+      this._viewerScienceNotified = true;
+      this._sendStreamScience('heartbeat').catch(() => {});
+    }
     this.emitStatus();
   }
 
@@ -988,6 +1179,10 @@ class StreamService {
     if (this.opusLoopTimer) {
       clearInterval(this.opusLoopTimer);
       this.opusLoopTimer = null;
+    }
+    if (this.scienceHeartbeatTimer) {
+      clearInterval(this.scienceHeartbeatTimer);
+      this.scienceHeartbeatTimer = null;
     }
   }
 
@@ -1299,6 +1494,11 @@ class StreamService {
     });
 
     this.status.viewerState = 'watching';
+    const viewerCount = this._getCurrentViewerCount();
+    if (viewerCount >= 1 && !this._viewerScienceNotified && this.streamerAnalyticsToken && this.isRunning) {
+      this._viewerScienceNotified = true;
+      this._sendStreamScience('heartbeat').catch(() => {});
+    }
     this.emitStatus();
     this.log(`✅ Viewer AEAD+DAVE đã kết nối Stream thành công (${viewerUser.tag})!`);
   }
@@ -1669,6 +1869,15 @@ class StreamService {
   }
 
   stopStream() {
+    if (this.streamerToken && this.streamerAnalyticsToken && this.streamKey) {
+      const snapshot = {
+        token: this.streamerToken,
+        analyticsToken: this.streamerAnalyticsToken,
+        ctx: this._buildStreamScienceContext({ exitReason: 'user_closed' }),
+      };
+      this._sendStreamScience('ended', { snapshot, exitReason: 'user_closed' }).catch(() => {});
+    }
+
     this.isRunning = false;
     this._stopMediaLoops();
 
@@ -1732,11 +1941,17 @@ class StreamService {
     this.activeStreamerRawHandler = null;
 
     this.streamerToken = null;
+    this.streamerAnalyticsToken = null;
     this.viewerToken = null;
     this.viewerUserId = null;
     this.viewerUsername = null;
     this.streamKey = null;
     this.startTime = null;
+    this.maxViewers = 0;
+    this.scienceEventsSent = 0;
+    this.lastScienceOk = null;
+    this.streamPreviewUploaded = false;
+    this._viewerScienceNotified = false;
     this.spectators.clear();
 
     this.status = {
@@ -1766,6 +1981,10 @@ class StreamService {
       rtcEndpoint: null,
       udpPacketsSent: 0,
       videoFramesSent: 0,
+      scienceEventsSent: 0,
+      lastScienceOk: null,
+      streamPreviewUploaded: false,
+      maxViewers: 0,
     };
 
     this.emitStatus();

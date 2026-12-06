@@ -767,6 +767,120 @@ class DiscordClient {
       }
     }
   }
+
+  /**
+   * Upload or refresh Go Live stream preview thumbnail (/streams/{streamKey}/preview)
+   */
+  async postStreamPreview(userToken, streamKey, thumbnailDataUri) {
+    if (!userToken || !streamKey || !thumbnailDataUri) {
+      return { success: false, status: null, message: 'Missing preview parameters' };
+    }
+    try {
+      const encodedKey = encodeURIComponent(String(streamKey));
+      const response = await axios.post(
+        `${DISCORD_API_BASE}/streams/${encodedKey}/preview`,
+        { thumbnail: thumbnailDataUri },
+        {
+          headers: this.getHeaders(userToken),
+          timeout: 10000
+        }
+      );
+      return {
+        success: true,
+        status: response.status
+      };
+    } catch (error) {
+      return {
+        success: false,
+        status: error.response ? error.response.status : null,
+        message: error.response?.data?.message || error.message
+      };
+    }
+  }
+
+  /**
+   * Build Discord Desktop Go Live / Science lifecycle telemetry events
+   * ('started' | 'heartbeat' | 'ended')
+   */
+  createStreamScienceEvents(phase, ctx = {}) {
+    const now = Date.now();
+    const guildId = ctx.guildId ? String(ctx.guildId) : null;
+    const channelId = ctx.channelId ? String(ctx.channelId) : null;
+    const streamKey = ctx.streamKey || null;
+    const mediaSessionId = ctx.mediaSessionId || null;
+    const rtcConnectionId = ctx.rtcConnectionId || null;
+    const applicationId = ctx.applicationId ? String(ctx.applicationId) : null;
+    const gameTitle = ctx.gameTitle || null;
+
+    const base = {
+      client_track_timestamp: now,
+      client_send_timestamp: now,
+      guild_id: guildId,
+      channel_id: channelId,
+      stream_key: streamKey,
+      media_session_id: mediaSessionId,
+      rtc_connection_id: rtcConnectionId,
+      stream_type: 'screen',
+      stream_source: 'screen',
+      source_type: applicationId ? 'application' : 'screen',
+      application_id: applicationId,
+      game_name: gameTitle,
+      resolution: Number(ctx.resolution) || 720,
+      frame_rate: Number(ctx.frameRate) || 30,
+      audio_enabled: true,
+      num_viewers: Math.max(0, Number(ctx.numViewers) || 0),
+      max_viewers: Math.max(0, Number(ctx.maxViewers) || 0)
+    };
+
+    if (phase === 'started') {
+      return [
+        {
+          type: 'media_session_joined',
+          properties: {
+            client_track_timestamp: now - 250,
+            client_send_timestamp: now,
+            guild_id: guildId,
+            channel_id: channelId,
+            media_session_id: ctx.voiceMediaSessionId || mediaSessionId,
+            rtc_connection_id: ctx.voiceRtcConnectionId || rtcConnectionId,
+            context: 'stream',
+            stream_key: streamKey
+          }
+        },
+        {
+          type: 'video_stream_started',
+          properties: { ...base }
+        }
+      ];
+    }
+
+    if (phase === 'heartbeat') {
+      return [
+        {
+          type: 'video_stream_heartbeat',
+          properties: {
+            ...base,
+            duration: Math.max(0, Math.floor(Number(ctx.durationSeconds) || 0))
+          }
+        }
+      ];
+    }
+
+    if (phase === 'ended') {
+      return [
+        {
+          type: 'video_stream_ended',
+          properties: {
+            ...base,
+            duration: Math.max(0, Math.floor(Number(ctx.durationSeconds) || 0)),
+            exit_reason: ctx.exitReason || 'user_closed'
+          }
+        }
+      ];
+    }
+
+    return [];
+  }
 }
 
 module.exports = new DiscordClient();
