@@ -2499,8 +2499,8 @@ class QuestService {
     };
   }
 
-  async runAutopilotCycle() {
-    if (this._destroyed || !this.autopilot.enabled) {
+  async runAutopilotCycle({ force = false } = {}) {
+    if (this._destroyed || (!this.autopilot.enabled && !force)) {
       return { skipped: true, reason: 'disabled' };
     }
     if (this._autopilotRunning) {
@@ -2527,7 +2527,7 @@ class QuestService {
       this.log(`🤖 [Autopilot] Bắt đầu quét nhiệm vụ mới trên ${accounts.length} tài khoản trong Két...`, 'INFO');
 
       for (const acc of accounts) {
-        if (this._destroyed || !this.autopilot.enabled) break;
+        if (this._destroyed || (!this.autopilot.enabled && !force)) break;
         summary.scannedAccounts++;
 
         if (acc.tokenStatus === 'expired') {

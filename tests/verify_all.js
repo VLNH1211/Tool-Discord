@@ -557,7 +557,7 @@ async function testHttpRoutesInMemoryServer() {
     assert(!JSON.stringify(statusRes.data).includes('SecretTokenRouteTest99'), '/api/status must not leak webhook secret');
     assert(!JSON.stringify(statusRes.data).includes('fake_streamer_tok_123456'), '/api/status must not leak Discord token');
 
-    // 4. Quest Autopilot routes
+    // 4. Quest Autopilot routes (including manual /scan even when periodic schedule is disabled)
     const apSave = await axios.post(
       `${baseUrl}/api/quests/autopilot`,
       { enabled: true, intervalMinutes: 360, scanNow: false },
@@ -566,6 +566,13 @@ async function testHttpRoutesInMemoryServer() {
     assert.strictEqual(apSave.data.autopilot.enabled, true);
     assert.strictEqual(apSave.data.autopilot.intervalMinutes, 360);
     await axios.post(`${baseUrl}/api/quests/autopilot`, { enabled: false }, { headers: authHeaders });
+    const origRunCycle = ctx.questService.runAutopilotCycle.bind(ctx.questService);
+    ctx.questService.runAutopilotCycle = async (opts) => origRunCycle({ ...opts });
+    ctx.questService.accountVault.accounts[0].tokenStatus = 'expired'; // skip external network in /scan test
+    const apScan = await axios.post(`${baseUrl}/api/quests/autopilot/scan`, {}, { headers: authHeaders });
+    assert.strictEqual(apScan.data.success, true);
+    assert.strictEqual(apScan.data.skipped, false, 'Manual Quét ngay must execute cleanly without requiring pre-enabled toggle');
+    ctx.questService.accountVault.accounts[0].tokenStatus = 'valid';
 
     // 5. Stream persistence on start -> encrypted viewer token -> wipe on stop
     ctx.streamService.startStream = async () => ({ success: true, channelName: 'Voice QA' });

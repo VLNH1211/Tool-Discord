@@ -1013,13 +1013,7 @@ app.post('/api/quests/autopilot', async (req, res) => {
 app.post('/api/quests/autopilot/scan', async (req, res) => {
   if (!enforceSameOriginNoStore(req, res)) return;
   try {
-    if (!req.ctx.questService.autopilot?.enabled) {
-      return res.status(400).json({
-        success: false,
-        message: 'Vui lòng bật Quest Autopilot trước khi quét ngay.',
-      });
-    }
-    const result = await req.ctx.questService.runAutopilotCycle();
+    const result = await req.ctx.questService.runAutopilotCycle({ force: true });
     res.json({
       success: true,
       ...result,

@@ -3888,7 +3888,7 @@ class App {
     }
   }
 
-  async saveQuestAutopilot() {
+  async saveQuestAutopilot({ scanNow = null, silent = false } = {}) {
     const enabled = Boolean(document.getElementById('questAutopilotEnabledToggle')?.checked);
     const intervalMinutes = parseInt(document.getElementById('questAutopilotIntervalSelect')?.value, 10) || 180;
     const autoClaim = Boolean(document.getElementById('questAutopilotAutoClaimToggle')?.checked);
@@ -3904,17 +3904,22 @@ class App {
           autoClaim,
           speedProfile: this.getSelectedQuestSpeedProfile?.() || 'safe_human',
           maxConcurrent: this.getSelectedQuestConcurrency?.() || 1,
-          scanNow: enabled && wasDisabled,
+          scanNow: scanNow !== null ? Boolean(scanNow) : (enabled && wasDisabled),
         }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        return this.showToast(data.message || 'Không lưu được Quest Autopilot.', 'error');
+        if (!silent) this.showToast(data.message || 'Không lưu được Quest Autopilot.', 'error');
+        return false;
       }
       this.updateQuestAutopilotUI(data.autopilot);
-      this.showToast(enabled ? '🤖 Đã bật Quest Autopilot 24/7!' : '⏸️ Đã tắt Quest Autopilot.', 'success');
+      if (!silent) {
+        this.showToast(enabled ? '🤖 Đã bật Quest Autopilot 24/7!' : '⏸️ Đã tắt Quest Autopilot.', 'success');
+      }
+      return true;
     } catch (e) {
-      this.showToast(`Lỗi lưu Autopilot: ${e.message}`, 'error');
+      if (!silent) this.showToast(`Lỗi lưu Autopilot: ${e.message}`, 'error');
+      return false;
     }
   }
 
@@ -3922,13 +3927,24 @@ class App {
     const btn = document.getElementById('btnRunAutopilotScanNow');
     if (btn) btn.disabled = true;
     try {
-      const res = await fetch('/api/quests/autopilot/scan', { method: 'POST' });
+      const toggleChecked = Boolean(document.getElementById('questAutopilotEnabledToggle')?.checked);
+      if (toggleChecked && !this.questAutopilot?.enabled) {
+        await this.saveQuestAutopilot({ scanNow: false, silent: true });
+      }
+      const res = await fetch('/api/quests/autopilot/scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: true }),
+      });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        return this.showToast(data.message || 'Hãy bật Autopilot và bấm Lưu trước khi quét ngay.', 'warn');
+        return this.showToast(data.message || 'Không thể quét Quest ngay lúc này.', 'warn');
       }
       if (data.autopilot) this.updateQuestAutopilotUI(data.autopilot);
-      this.showToast(`🤖 Quét xong: khởi chạy ${data.summary?.queuedJobs || 0} nhiệm vụ mới!`, 'success');
+      const queued = data.summary?.queuedJobs || 0;
+      const scanned = data.summary?.scannedAccounts || 0;
+      this.showToast(`🤖 Quét xong ${scanned} tài khoản: khởi chạy ${queued} nhiệm vụ mới!`, 'success');
+      await this.loadQuests();
     } catch (e) {
       this.showToast(`Lỗi quét Autopilot: ${e.message}`, 'error');
     } finally {
@@ -4367,15 +4383,21 @@ class App {
       document.querySelectorAll('.server-checkbox').forEach(cb => { cb.checked = e.target.checked; });
     });
 
-    // Quest Autopilot Controls
+    // Quest Autopilot Controls (auto-save when checkbox toggles so UI badge always matches server state)
     document.getElementById('btnSaveQuestAutopilot')?.addEventListener('click', () => this.saveQuestAutopilot());
     document.getElementById('btnRunAutopilotScanNow')?.addEventListener('click', () => this.runAutopilotScanNow());
     document.getElementById('questAutopilotEnabledToggle')?.addEventListener('change', () => {
-      this.updateQuestAutopilotUI({
-        ...(this.questAutopilot || {}),
-        enabled: Boolean(document.getElementById('questAutopilotEnabledToggle')?.checked),
-        intervalMinutes: parseInt(document.getElementById('questAutopilotIntervalSelect')?.value, 10) || 180,
-      }, { preserveControls: true });
+      this.saveQuestAutopilot({ scanNow: false });
+    });
+    document.getElementById('questAutopilotIntervalSelect')?.addEventListener('change', () => {
+      if (document.getElementById('questAutopilotEnabledToggle')?.checked) {
+        this.saveQuestAutopilot({ scanNow: false });
+      }
+    });
+    document.getElementById('questAutopilotAutoClaimToggle')?.addEventListener('change', () => {
+      if (document.getElementById('questAutopilotEnabledToggle')?.checked) {
+        this.saveQuestAutopilot({ scanNow: false });
+      }
     });
 
     // Discord Webhook Alerts Controls
