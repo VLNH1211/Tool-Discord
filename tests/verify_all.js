@@ -712,12 +712,224 @@ async function testHttpRoutesInMemoryServer() {
   }
 }
 
+async function testWebRtcSsrcAndDaveUpgrade() {
+  const ndc = require('@lng2004/node-datachannel');
+  const {
+    DaveSessionManager,
+    DaveVoiceConnection,
+    buildDiscordRemoteAnswerSdp,
+  } = require('../services/daveRtcClient');
+
+  // 1. buildDiscordRemoteAnswerSdp: Streamer must use a=recvonly (never a=inactive), preserve all ICE candidates, inject SSRC + FID
+  const fakeDiscordSdp = [
+    'v=0',
+    'm=audio 50001 ICE/SDP',
+    'c=IN IP4 66.22.196.100',
+    'a=rtcp:50001',
+    'a=ice-ufrag:ufrag1',
+    'a=ice-pwd:pwd1',
+    'a=fingerprint:sha-256 AA:BB:CC',
+    'a=candidate:1 1 UDP 2113929215 66.22.196.100 50001 typ host',
+    'a=candidate:2 1 UDP 2113929214 66.22.196.101 50001 typ host',
+  ].join('\n');
+
+  const streamerAns = buildDiscordRemoteAnswerSdp(fakeDiscordSdp, false);
+  assert(!streamerAns.includes('a=inactive'), 'Streamer remote SDP must never emit a=inactive');
+  assert(streamerAns.includes('a=recvonly'), 'Streamer remote SDP must emit a=recvonly');
+  assert(streamerAns.includes('66.22.196.100 50001 typ host'), 'First ICE candidate must be preserved');
+  assert(streamerAns.includes('66.22.196.101 50001 typ host'), 'Second ICE candidate must be preserved');
+
+  const viewerReoffer = buildDiscordRemoteAnswerSdp(fakeDiscordSdp, true, {
+    setupRole: 'actpass',
+    audioSsrcs: [1001],
+    videoStreams: [{ ssrc: 1002, rtxSsrc: 1003 }],
+  });
+  assert(viewerReoffer.includes('a=sendrecv'), 'Viewer remote SDP must emit a=sendrecv');
+  assert(viewerReoffer.includes('a=setup:actpass'), 'Dynamic Viewer reoffer must emit a=setup:actpass');
+  assert(viewerReoffer.includes('a=ssrc:1001 cname:discord-audio-1001'), 'Viewer audio SSRC must be embedded');
+  assert(viewerReoffer.includes('a=ssrc-group:FID 1002 1003'), 'Viewer video+RTX FID group must be embedded');
+
+  // 2. DaveSessionManager upgrade from protocol_version=0 -> 1 via prepareEpoch + tid=0 clears downgraded
+  const dm = new DaveSessionManager(0, '1001', '9001', () => {});
+  assert.strictEqual(dm.downgraded, true);
+  assert.strictEqual(dm.available, false);
+  dm.prepareEpoch({ epoch: 1, protocol_version: 1 });
+  assert.strictEqual(dm.protocolVersion, 1);
+  assert.strictEqual(dm.downgraded, false, 'prepareEpoch(v1) must clear downgraded state immediately');
+  assert.strictEqual(dm.available, true);
+  // Also test transition out of downgraded via tid=0 processCommit
+  dm.downgraded = true;
+  dm.session = {
+    protocolVersion: 1,
+    processCommit: () => true,
+    prepareTransition: () => {},
+    executeTransition: () => {},
+    setPassthroughMode: () => {},
+    reset: () => {},
+    status: 1,
+    ready: true,
+    canEncrypt: true,
+  };
+  const commitZero = Buffer.from([0x00, 0x00, 0xaa]);
+  const cRes = dm.processCommit(commitZero);
+  assert.strictEqual(cRes.success, true);
+  assert.strictEqual(dm.downgraded, false, 'tid=0 commit in v1 must clear downgraded flag');
+  dm.destroy();
+
+  // 3. Real libdatachannel WebRTC loopback:
+  //    (a) Streamer DaveVoiceConnection offer contains addSSRC/addRtxSSRC and transmits H264 + Opus to SFU peer (proving no a=inactive drop)
+  //    (b) Viewer DaveVoiceConnection receives 0 before op:12 Video, binds remote SSRC via op:12 actpass reoffer, and receives real SRTP video packets!
+  function compressSdpLikeDiscord(fullSdp) {
+    const lines = fullSdp.split(/\r?\n/).map((l) => l.trim());
+    const ufrag = lines.find((l) => l.startsWith('a=ice-ufrag:'));
+    const pwd = lines.find((l) => l.startsWith('a=ice-pwd:'));
+    const fp = lines.find((l) => l.startsWith('a=fingerprint:'));
+    const setup = lines.find((l) => l.startsWith('a=setup:'));
+    const cLine = lines.find((l) => l.startsWith('c='));
+    const cands = lines.filter((l) => l.startsWith('a=candidate:'));
+    const port = cands[0] ? cands[0].split(/\s+/)[5] : '9';
+    return [`m=audio ${port} ICE/SDP`, cLine, `a=rtcp:${port}`, setup, ufrag, pwd, fp, ...cands].filter(Boolean).join('\n');
+  }
+
+  const streamer = new DaveVoiceConnection({
+    kind: 'stream',
+    label: 'QA-STREAMER',
+    userId: '1001',
+    serverId: '9001',
+    channelId: '8001',
+    sessionId: 's1',
+    token: 't1',
+    endpoint: '127.0.0.1:443',
+    enableVideo: true,
+    iceServers: [],
+    videoConfig: { width: 320, height: 192, fps: 2, maxBitrate: 32000 },
+  });
+  const viewer = new DaveVoiceConnection({
+    kind: 'stream',
+    label: 'QA-VIEWER',
+    userId: '2002',
+    serverId: '9001',
+    channelId: '8001',
+    sessionId: 's2',
+    token: 't2',
+    endpoint: '127.0.0.1:443',
+    enableVideo: true,
+    isViewer: true,
+    iceServers: [],
+  });
+
+  const sfuIn = new ndc.PeerConnection('QA_SFU_IN', { iceServers: [] });
+  const inA = sfuIn.addTrack((() => { const a = new ndc.Audio('0', 'SendRecv'); a.addOpusCodec(120); return a; })());
+  inA.setMediaHandler(new ndc.RtcpReceivingSession());
+  const inV = sfuIn.addTrack((() => { const v = new ndc.Video('1', 'SendRecv'); v.addH264Codec(101); return v; })());
+  inV.setMediaHandler(new ndc.RtcpReceivingSession());
+  let sfuRxA = 0;
+  let sfuRxV = 0;
+  inA.onMessage(() => { sfuRxA++; });
+  inV.onMessage(() => { sfuRxV++; });
+
+  const sfuOut = new ndc.PeerConnection('QA_SFU_OUT', { iceServers: [] });
+  const outAudioDef = new ndc.Audio('0', 'SendRecv'); outAudioDef.addOpusCodec(120); outAudioDef.addSSRC(7701, 'sfu-a', 'sfu-as', 'a0');
+  const outVideoDef = new ndc.Video('1', 'SendRecv'); outVideoDef.addH264Codec(101); outVideoDef.addRTXCodec(102, 101, 90000); outVideoDef.addSSRC(7702, 'sfu-v', 'sfu-vs', 'v1'); outVideoDef.addRtxSSRC(7702, 7703, 'sfu-v');
+  const outA = sfuOut.addTrack(outAudioDef);
+  outA.setMediaHandler(new ndc.RtpPacketizer(new ndc.RtpPacketizationConfig(7701, '', 120, 48000)));
+  const rcOutV = new ndc.RtpPacketizationConfig(7702, '', 101, 90000);
+  const outV = sfuOut.addTrack(outVideoDef);
+  outV.setMediaHandler(new ndc.H264RtpPacketizer('StartSequence', rcOutV));
+
+  let streamerOfferSdp = '';
+  let streamerVideoCfgPkt = null;
+  streamer._sendJson = (op, d) => {
+    if (op === 1) {
+      streamerOfferSdp = d.sdp;
+      sfuIn.setRemoteDescription(d.sdp, 'offer');
+    } else if (op === 12 && d?.streams?.length) {
+      streamerVideoCfgPkt = d.streams[0];
+    }
+  };
+  sfuIn.onGatheringStateChange((g) => {
+    if (g === 'complete') {
+      const comp = compressSdpLikeDiscord(sfuIn.localDescription().sdp);
+      streamer._handleJsonPacket({ op: 4, d: { dave_protocol_version: 0, sdp: comp, video_codec: 'H264' } });
+    }
+  });
+
+  let viewerMediaSinkWants = null;
+  viewer._sendJson = (op, d) => {
+    if (op === 1) {
+      sfuOut.setRemoteDescription(d.sdp, 'offer');
+    } else if (op === 15) {
+      viewerMediaSinkWants = d;
+    }
+  };
+  sfuOut.onGatheringStateChange((g) => {
+    if (g === 'complete') {
+      const comp = compressSdpLikeDiscord(sfuOut.localDescription().sdp);
+      viewer._handleJsonPacket({ op: 4, d: { dave_protocol_version: 0, sdp: comp, video_codec: 'H264' } });
+    }
+  });
+
+  try {
+    const waitReady = Promise.all([
+      new Promise((resolve) => streamer.once('ready', resolve)),
+      new Promise((resolve) => viewer.once('ready', resolve)),
+    ]);
+
+    streamer._handleJsonPacket({
+      op: 2,
+      d: { ssrc: 5501, ip: '127.0.0.1', port: 50000, modes: ['aead_aes256_gcm_rtpsize'], streams: [{ type: 'video', ssrc: 5502, rtx_ssrc: 5503 }] },
+    });
+    viewer._handleJsonPacket({
+      op: 2,
+      d: { ssrc: 6601, ip: '127.0.0.1', port: 50001, modes: ['aead_aes256_gcm_rtpsize'], streams: [] },
+    });
+
+    await waitReady;
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert(streamerOfferSdp.includes('a=ssrc:5501'), 'Streamer offer must advertise audio SSRC');
+    assert(streamerOfferSdp.includes('a=ssrc:5502'), 'Streamer offer must advertise video SSRC');
+    assert(streamerOfferSdp.includes('a=ssrc-group:FID 5502 5503'), 'Streamer offer must advertise video RTX FID SSRC');
+    assert.strictEqual(streamerVideoCfgPkt?.max_framerate, 2, 'Streamer initial video state must reflect 2 FPS Ultra-Eco config');
+
+    const au = Buffer.from([0, 0, 0, 1, 0x67, 0x42, 0, 0x1e, 0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80, 0, 0, 0, 1, 0x65, 0x88, 0x84]);
+    assert.strictEqual(streamer.sendH264AccessUnit(au, 2), true);
+    assert.strictEqual(streamer.sendOpusFrame(), true);
+
+    viewer._handleJsonPacket({
+      op: 12,
+      d: {
+        user_id: '1001',
+        audio_ssrc: 7701,
+        video_ssrc: 7702,
+        rtx_ssrc: 7703,
+        streams: [{ type: 'video', ssrc: 7702, rtx_ssrc: 7703, active: true }],
+      },
+    });
+    assert.strictEqual(viewerMediaSinkWants?.['7702'], 100);
+    outV.sendMessageBinary(au);
+    rcOutV.timestamp = (rcOutV.timestamp + 45000) >>> 0;
+
+    await new Promise((r) => setTimeout(r, 120));
+    assert(sfuRxV >= 1 && sfuRxA >= 1, `Expected SFU to receive Streamer audio/video (got A=${sfuRxA}, V=${sfuRxV})`);
+    assert(viewer.videoPacketsReceived >= 1, `Expected Viewer to receive SRTP video after op:12 SSRC bind (got ${viewer.videoPacketsReceived})`);
+  } finally {
+    try { streamer.destroy(); } catch {}
+    try { viewer.destroy(); } catch {}
+    try { sfuIn.close(); } catch {}
+    try { sfuOut.close(); } catch {}
+  }
+
+  logPass('WebRTC SSRC/RTX signaling, a=recvonly SFU delivery, dynamic Viewer op:12 RX & DAVE epoch upgrade');
+}
+
 async function main() {
   try {
     await testDomParityAndUiFormatting();
     testStorageRuntimePrefsEncryption();
     await testWebhookServiceValidationAndDelivery();
     await testDaveStatsAndStreamWatchdog();
+    await testWebRtcSsrcAndDaveUpgrade();
     await testQuestAutopilotVnFilterSafetyAndWebhooks();
     await testHttpRoutesInMemoryServer();
     console.log('\nALL_SUITE_V52_TESTS_PASSED');

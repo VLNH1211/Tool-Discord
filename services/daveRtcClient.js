@@ -65,49 +65,90 @@ const CODEC_PAYLOAD_TYPES = [
   { name: 'AV1',  type: 'video', clockRate: 90000, priority: 1000, payload_type: RTP_AV1_PAYLOAD_TYPE,  rtx_payload_type: RTP_AV1_RTX_PAYLOAD_TYPE,  encode: true, decode: true },
 ];
 
-function buildDiscordRemoteAnswerSdp(rawDiscordSdp, isViewer = false) {
+function buildDiscordRemoteAnswerSdp(rawDiscordSdp, isViewer = false, options = {}) {
   let ip = '';
   let port = '';
   let iceUsername = '';
   let icePassword = '';
   let fingerprint = '';
-  let candidate = '';
+  let parsedSetupRole = '';
+  const candidates = [];
 
   for (const rawLine of String(rawDiscordSdp || '').split(/\r?\n/)) {
     const line = rawLine.trim();
+    if (!line) continue;
     if (line.startsWith('c=')) ip = line;
     else if (line.startsWith('a=rtcp:')) port = line.split(':')[1].trim().split(/\s+/)[0];
     else if (!port && line.startsWith('m=audio ')) port = line.split(/\s+/)[1] || '';
     else if (line.startsWith('a=ice-ufrag:')) iceUsername = line;
     else if (line.startsWith('a=ice-pwd:')) icePassword = line;
     else if (line.startsWith('a=fingerprint:')) fingerprint = line;
-    else if (line.startsWith('a=candidate:')) candidate = line;
+    else if (line.startsWith('a=setup:')) parsedSetupRole = line.slice('a=setup:'.length).trim();
+    else if (line.startsWith('a=candidate:')) candidates.push(line);
   }
 
-  const direction = isViewer ? 'a=sendrecv' : 'a=inactive';
+  const setupRole = options.setupRole || parsedSetupRole || 'passive';
+  // CRITICAL: Never emit a=inactive for Streamer! In libdatachannel, a=inactive on the remote SFU answer
+  // drops 100% of outgoing audio/video RTP packets even though sendMessageBinary() does not throw.
+  // Remote SFU receives our stream -> a=recvonly (or a=sendrecv for Viewer receiving SFU media).
+  const direction = isViewer ? 'a=sendrecv' : 'a=recvonly';
+  const audioSsrcs = Array.isArray(options.audioSsrcs)
+    ? options.audioSsrcs
+        .map((s) => Number(s))
+        .filter((s) => Number.isFinite(s) && s > 0)
+        .map((s) => s >>> 0)
+    : [];
+  const videoStreams = Array.isArray(options.videoStreams)
+    ? options.videoStreams.filter((v) => v && Number.isFinite(Number(v.ssrc)) && Number(v.ssrc) > 0)
+    : [];
+
+  const audioSsrcLines = audioSsrcs.flatMap((ssrc) => [
+    `a=ssrc:${ssrc} cname:discord-audio-${ssrc}`,
+    `a=ssrc:${ssrc} msid:stream-audio audio0`,
+  ]);
+
   const audioSection = [
     `m=audio ${port} UDP/TLS/RTP/SAVPF ${RTP_OPUS_PAYLOAD_TYPE}`,
     ip,
     'a=extmap:1 urn:ietf:params:rtp-hdrext:ssrc-audio-level',
     'a=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01',
-    'a=setup:passive',
+    `a=setup:${setupRole}`,
     'a=mid:0',
     'a=maxptime:60',
     direction,
     iceUsername,
     icePassword,
     fingerprint,
-    candidate,
+    ...candidates,
     'a=rtcp-mux',
     `a=rtpmap:${RTP_OPUS_PAYLOAD_TYPE} opus/48000/2`,
     `a=fmtp:${RTP_OPUS_PAYLOAD_TYPE} minptime=10;useinbandfec=1;usedtx=1`,
     `a=rtcp-fb:${RTP_OPUS_PAYLOAD_TYPE} transport-cc`,
     `a=rtcp-fb:${RTP_OPUS_PAYLOAD_TYPE} nack`,
+    ...audioSsrcLines,
     'a=ice-lite',
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const videoPayloads = CODEC_PAYLOAD_TYPES.filter((c) => c.type === 'video');
   const videoPts = videoPayloads.flatMap((el) => [el.payload_type, el.rtx_payload_type]);
+  const videoSsrcLines = videoStreams.flatMap((stream) => {
+    const vSsrc = Number(stream.ssrc) >>> 0;
+    const rtxSsrc = Number(stream.rtxSsrc) > 0 ? Number(stream.rtxSsrc) >>> 0 : 0;
+    const lines = [];
+    if (rtxSsrc && rtxSsrc !== vSsrc) {
+      lines.push(`a=ssrc-group:FID ${vSsrc} ${rtxSsrc}`);
+    }
+    lines.push(`a=ssrc:${vSsrc} cname:discord-video-${vSsrc}`);
+    lines.push(`a=ssrc:${vSsrc} msid:stream-video video1`);
+    if (rtxSsrc && rtxSsrc !== vSsrc) {
+      lines.push(`a=ssrc:${rtxSsrc} cname:discord-video-${vSsrc}`);
+      lines.push(`a=ssrc:${rtxSsrc} msid:stream-video video1`);
+    }
+    return lines;
+  });
+
   const videoSection = [
     `m=video ${port} UDP/TLS/RTP/SAVPF ${videoPts.join(' ')}`,
     ip,
@@ -116,16 +157,19 @@ function buildDiscordRemoteAnswerSdp(rawDiscordSdp, isViewer = false) {
     'a=extmap:14 urn:ietf:params:rtp-hdrext:toffset',
     'a=extmap:13 urn:3gpp:video-orientation',
     'a=extmap:5 http://www.webrtc.org/experiments/rtp-hdrext/playout-delay',
-    'a=setup:passive',
+    `a=setup:${setupRole}`,
     'a=mid:1',
     direction,
     iceUsername,
     icePassword,
     fingerprint,
-    candidate,
+    ...candidates,
     'a=rtcp-mux',
     'a=ice-lite',
-  ].join('\n');
+    ...videoSsrcLines,
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const videoRtpMap = videoPayloads
     .flatMap((el) => [
@@ -547,6 +591,15 @@ class DaveSessionManager extends EventEmitter {
     });
   }
 
+  _clearDowngradeIfActive() {
+    if (this.protocolVersion > 0 && this.downgraded) {
+      this.downgraded = false;
+      try {
+        this.session?.setPassthroughMode(false, TRANSITION_EXPIRY_SEC);
+      } catch {}
+    }
+  }
+
   executeTransition(transitionId) {
     if (!this.pendingTransitions.has(transitionId)) {
       return false;
@@ -569,9 +622,8 @@ class DaveSessionManager extends EventEmitter {
     this.protocolVersion = this.pendingTransitions.get(transitionId);
     if (oldVersion !== this.protocolVersion && this.protocolVersion === 0) {
       this.downgraded = true;
-    } else if (transitionId > 0 && this.downgraded) {
-      this.downgraded = false;
-      this.session?.setPassthroughMode(false, TRANSITION_EXPIRY_SEC);
+    } else {
+      this._clearDowngradeIfActive();
     }
 
     this._finalizeTransitionState(transitionId);
@@ -580,7 +632,8 @@ class DaveSessionManager extends EventEmitter {
 
   prepareEpoch(data) {
     if (data.epoch === 1) {
-      this.protocolVersion = data.protocol_version;
+      this.protocolVersion = Number(data.protocol_version) || 0;
+      this.downgraded = this.protocolVersion === 0;
       this.reinit();
     }
   }
@@ -613,6 +666,7 @@ class DaveSessionManager extends EventEmitter {
       this.session.prepareTransition(transitionId, this.session.protocolVersion);
       if (transitionId === 0) {
         try { this.session.executeTransition(0); } catch {}
+        this._clearDowngradeIfActive();
         this._finalizeTransitionState(transitionId);
       } else {
         this.pendingTransitions.set(transitionId, this.protocolVersion);
@@ -633,6 +687,7 @@ class DaveSessionManager extends EventEmitter {
       this.session.prepareTransition(transitionId, this.session.protocolVersion);
       if (transitionId === 0) {
         try { this.session.executeTransition(0); } catch {}
+        this._clearDowngradeIfActive();
         this._finalizeTransitionState(transitionId);
       } else {
         this.pendingTransitions.set(transitionId, this.protocolVersion);
@@ -697,6 +752,13 @@ class DaveVoiceConnection extends EventEmitter {
     this.enableVideo = Boolean(opts.enableVideo);
     this.isViewer = Boolean(opts.isViewer);
     this.knownPeerIds = new Set((opts.knownPeerIds || []).map(String));
+    const vc = opts.videoConfig || {};
+    this.videoConfig = {
+      width: Number(vc.width) || 320,
+      height: Number(vc.height) || 192,
+      fps: Number(vc.fps) || 2,
+      maxBitrate: Number(vc.maxBitrate) || 32000,
+    };
     this.logger = opts.logger || (() => {});
 
     this.ws = null;
@@ -741,6 +803,9 @@ class DaveVoiceConnection extends EventEmitter {
     this.videoRtxSsrc = 0;
     this.serverStreams = [];
     this.remoteVideoSSRCs = [];
+    this.remoteAudioSSRCs = new Set();
+    this.remoteVideoStreams = new Map();
+    this.lastDiscordSdp = null;
 
     this.audioSeq = Math.floor(Math.random() * 0xffff);
     this.audioTimestamp = Math.floor(Math.random() * 0xffffffff);
@@ -777,6 +842,42 @@ class DaveVoiceConnection extends EventEmitter {
   addConnectedClients(userIds = []) {
     for (const id of userIds) {
       if (id) this.connectedClients.add(String(id));
+    }
+  }
+
+  _getRemoteSdpOptions(setupRole = undefined) {
+    return {
+      setupRole,
+      audioSsrcs: Array.from(this.remoteAudioSSRCs),
+      videoStreams: Array.from(this.remoteVideoStreams.entries()).map(([ssrc, rtxSsrc]) => ({
+        ssrc,
+        rtxSsrc,
+      })),
+    };
+  }
+
+  _applyViewerRemoteSsrcsToWebRtc() {
+    if (
+      !this.isViewer ||
+      this.transport !== 'webrtc' ||
+      this.destroyed ||
+      !this.pc ||
+      !this.lastDiscordSdp
+    ) {
+      return false;
+    }
+    try {
+      const reofferSdp = buildDiscordRemoteAnswerSdp(
+        this.lastDiscordSdp,
+        true,
+        this._getRemoteSdpOptions('actpass')
+      );
+      this.pc.setRemoteDescription(reofferSdp, 'offer');
+      this._markStage('webrtc_remote_ssrc_bound');
+      return true;
+    } catch (err) {
+      this.logger(`[${this.label}] Lỗi cập nhật remote SSRC WebRTC: ${err.message}`);
+      return false;
     }
   }
 
@@ -1089,8 +1190,13 @@ class DaveVoiceConnection extends EventEmitter {
             `[${this.label}] SessionDescription WebRTC OK: video=${d.video_codec || 'H264'}, dave_v=${this.daveProtocolVersion}`
           );
           this._initDave(this.daveProtocolVersion);
+          this.lastDiscordSdp = d.sdp;
           try {
-            const answerSdp = buildDiscordRemoteAnswerSdp(d.sdp, this.isViewer);
+            const answerSdp = buildDiscordRemoteAnswerSdp(
+              d.sdp,
+              this.isViewer,
+              this.isViewer ? this._getRemoteSdpOptions() : {}
+            );
             this._markStage('webrtc_answer_set');
             this.pc?.setRemoteDescription(answerSdp, 'answer');
             if (this.pc?.state() === 'connected') {
@@ -1117,10 +1223,30 @@ class DaveVoiceConnection extends EventEmitter {
         this._markStage('ready');
 
         if (this.enableVideo && !this.isViewer) {
-          this.setVideoState(true, 640, 360, 15, 2500000);
+          this.setVideoState(
+            true,
+            this.videoConfig.width,
+            this.videoConfig.height,
+            this.videoConfig.fps,
+            this.videoConfig.maxBitrate
+          );
         }
 
         this.emit('ready', this.getStatus());
+        break;
+      }
+      case VoiceOpcodes.Speaking: {
+        if (d?.user_id) {
+          this.connectedClients.add(String(d.user_id));
+        }
+        if (this.isViewer && Number(d?.ssrc) > 0) {
+          const ssrcNum = Number(d.ssrc) >>> 0;
+          const isNew = !this.remoteAudioSSRCs.has(ssrcNum);
+          this.remoteAudioSSRCs.add(ssrcNum);
+          if (isNew && this.transport === 'webrtc') {
+            this._applyViewerRemoteSsrcsToWebRtc();
+          }
+        }
         break;
       }
       case VoiceOpcodes.Resumed: {
@@ -1146,13 +1272,55 @@ class DaveVoiceConnection extends EventEmitter {
         if (d?.user_id) {
           this.connectedClients.add(String(d.user_id));
         }
-        if (this.isViewer && d?.video_ssrc) {
-          const wants = { any: 100, [String(d.video_ssrc)]: 100 };
-          if (!this.remoteVideoSSRCs.includes(d.video_ssrc)) {
-            this.remoteVideoSSRCs.push(d.video_ssrc);
+        if (this.isViewer) {
+          let changed = false;
+          const aSsrc = Number(d?.audio_ssrc) || 0;
+          if (aSsrc > 0) {
+            const normA = aSsrc >>> 0;
+            if (!this.remoteAudioSSRCs.has(normA)) {
+              this.remoteAudioSSRCs.add(normA);
+              changed = true;
+            }
           }
-          this._sendJson(VoiceOpcodes.MediaSinkWants, wants);
-          this.logger(`[${this.label}] Viewer gửi MediaSinkWants cho video SSRC=${d.video_ssrc}`);
+
+          const streamEntries = [];
+          if (Number(d?.video_ssrc) > 0) {
+            streamEntries.push({ ssrc: Number(d.video_ssrc), rtx_ssrc: Number(d?.rtx_ssrc) || 0 });
+          }
+          if (Array.isArray(d?.streams)) {
+            for (const s of d.streams) {
+              if (s && s.type !== 'audio' && Number(s.ssrc) > 0) {
+                streamEntries.push({ ssrc: Number(s.ssrc), rtx_ssrc: Number(s.rtx_ssrc) || 0 });
+              }
+            }
+          }
+
+          const wants = { any: 100 };
+          let primaryVideoSsrc = 0;
+          for (const entry of streamEntries) {
+            const vSsrc = entry.ssrc >>> 0;
+            const rtxSsrc = entry.rtx_ssrc > 0 ? entry.rtx_ssrc >>> 0 : 0;
+            if (!primaryVideoSsrc) primaryVideoSsrc = vSsrc;
+            wants[String(vSsrc)] = 100;
+            if (!this.remoteVideoSSRCs.includes(vSsrc)) {
+              this.remoteVideoSSRCs.push(vSsrc);
+            }
+            if (!this.remoteVideoStreams.has(vSsrc) || this.remoteVideoStreams.get(vSsrc) !== rtxSsrc) {
+              this.remoteVideoStreams.set(vSsrc, rtxSsrc);
+              changed = true;
+            }
+          }
+
+          if (primaryVideoSsrc > 0) {
+            this._sendJson(VoiceOpcodes.MediaSinkWants, wants);
+            this.logger(`[${this.label}] Viewer gửi MediaSinkWants cho video SSRC=${primaryVideoSsrc}`);
+          }
+          if (changed && this.transport === 'webrtc') {
+            const bound = this._applyViewerRemoteSsrcsToWebRtc();
+            if (bound && primaryVideoSsrc > 0) {
+              this.logger(`[${this.label}] Đã gắn remote video SSRC=${primaryVideoSsrc} vào WebRTC Receiver`);
+            }
+          }
         }
         break;
       }
@@ -1306,7 +1474,13 @@ class DaveVoiceConnection extends EventEmitter {
     this._markStage('ready');
     this.logger(`[${this.label}] ✅ WebRTC DTLS-SRTP Connected! (state=${this.pc?.state()})`);
     if (this.enableVideo && !this.isViewer) {
-      this.setVideoState(true, 640, 360, 15, 2500000);
+      this.setVideoState(
+        true,
+        this.videoConfig.width,
+        this.videoConfig.height,
+        this.videoConfig.fps,
+        this.videoConfig.maxBitrate
+      );
     }
     this.emit('ready', this.getStatus());
   }
@@ -1317,6 +1491,9 @@ class DaveVoiceConnection extends EventEmitter {
 
     const audioDef = new ndc.Audio('0', 'SendRecv');
     audioDef.addOpusCodec(RTP_OPUS_PAYLOAD_TYPE);
+    if (this.audioSsrc) {
+      audioDef.addSSRC(this.audioSsrc >>> 0, 'discord-audio', 'stream-audio', 'audio0');
+    }
 
     const videoDef = new ndc.Video('1', 'SendRecv');
     for (const c of CODEC_PAYLOAD_TYPES.filter((el) => el.type === 'video')) {
@@ -1340,6 +1517,12 @@ class DaveVoiceConnection extends EventEmitter {
           break;
       }
       videoDef.addRTXCodec(c.rtx_payload_type, c.payload_type, c.clockRate);
+    }
+    if (this.videoSsrc) {
+      videoDef.addSSRC(this.videoSsrc >>> 0, 'discord-video', 'stream-video', 'video1');
+      if (this.videoRtxSsrc && this.videoRtxSsrc !== this.videoSsrc) {
+        videoDef.addRtxSSRC(this.videoSsrc >>> 0, this.videoRtxSsrc >>> 0, 'discord-video');
+      }
     }
 
     const pc = new ndc.PeerConnection('', {
@@ -1728,7 +1911,7 @@ class DaveVoiceConnection extends EventEmitter {
     if (!this.ready || this.destroyed) return false;
 
     if (this.transport === 'webrtc') {
-      if (!this.audioTrack || !this.audioPacketizer || this.pc?.state() !== 'connected') {
+      if (!this.audioTrack || !this.audioPacketizer || this.pc?.state() !== 'connected' || !this.audioTrack.isOpen()) {
         return false;
       }
       const e2eePayload = this.dave ? this.dave.encryptOpus(opusFrame) : opusFrame;
@@ -1789,7 +1972,7 @@ class DaveVoiceConnection extends EventEmitter {
     if (!this.ready || this.destroyed) return false;
 
     if (this.transport === 'webrtc') {
-      if (!this.videoTrack || !this.videoPacketizer || this.pc?.state() !== 'connected') {
+      if (!this.videoTrack || !this.videoPacketizer || this.pc?.state() !== 'connected' || !this.videoTrack.isOpen()) {
         return false;
       }
       const e2eeFrame = this.dave ? this.dave.encryptVideoH264(annexBFrame) : annexBFrame;
@@ -1919,6 +2102,7 @@ module.exports = {
   splitAnnexBNalus,
   extractAccessUnitsFromH264Stream,
   packetizeH264Nalu,
+  buildDiscordRemoteAnswerSdp,
   DaveSessionManager,
   DaveVoiceConnection,
 };

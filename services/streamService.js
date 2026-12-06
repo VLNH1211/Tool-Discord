@@ -686,6 +686,13 @@ class StreamService {
       token: streamServer.token,
       endpoint: streamServer.endpoint,
       enableVideo: true,
+      knownPeerIds: Array.from(this.activeWatcherIds),
+      videoConfig: {
+        width: 320,
+        height: 192,
+        fps: this._resolveEffectiveFps(),
+        maxBitrate: 32000,
+      },
       logger: (msg) => this.log(msg),
     });
     this.streamRtc = streamRtc;
