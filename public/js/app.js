@@ -2236,7 +2236,7 @@ class App {
     const viewerCustom = document.getElementById('streamViewerTokenCustom')?.value.trim();
     const viewerToken = viewerCustom || viewerSelect || null;
 
-    const resolution = document.getElementById('streamResolution')?.value || '720p';
+    const resolution = document.getElementById('streamResolution')?.value || '320x192';
     const mode = document.getElementById('streamConnectionMode')?.value || 'aead_dave';
     const gameTitle = document.getElementById('streamGameTitle')?.value?.trim() || 'VALORANT';
     const gameId = document.getElementById('streamGameId')?.value?.trim() || '700136079562375258';
@@ -2255,7 +2255,7 @@ class App {
           viewerToken,
           channelId,
           resolution,
-          fps: 15,
+          fps: 2,
           mode,
           gameTitle,
           gameId
@@ -2408,7 +2408,7 @@ class App {
         loopInfo.textContent = `Frames: ${status.videoFramesSent || 0} • TX: ${status.udpPacketsSent || 0}${rxInfo}`;
       } else {
         loopInfo.className = 'text-[11px] text-[#8ea0be] mt-1 font-mono';
-        loopInfo.textContent = status.protocolSummary || 'Voice v8 • AEAD + DAVE E2EE';
+        loopInfo.textContent = status.protocolSummary || 'Voice v8 • AEAD + DAVE Eco (2 FPS • <2 MB/h)';
       }
     }
 

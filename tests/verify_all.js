@@ -314,7 +314,18 @@ async function testDaveStatsAndStreamWatchdog() {
   assert.strictEqual(afterStop.daveStats, null);
   assert.strictEqual(afterStop.viewerDaveStats, null);
 
-  logPass('DAVE stats diagnostics, tid=0 handling, Stream watchdog & stopStream cleanup');
+  // Verify Ultra-Eco 2 FPS black-frame H.264 stream mode (~1.8 kbps, <4KB total asset, legacy removed)
+  assert.strictEqual(stream._resolveEffectiveFps(), 2);
+  await stream.ensureIdleH264AccessUnits(15);
+  const ecoAssetPath = path.join(ROOT, 'assets', 'stream_eco_black_v2.h264');
+  const legacyAssetPath = path.join(ROOT, 'assets', 'stream_idle_baseline.h264');
+  assert(fs.existsSync(ecoAssetPath), 'Ultra-eco H264 cache file must exist');
+  assert(!fs.existsSync(legacyAssetPath), 'Legacy 66KB H264 cache must be cleaned up');
+  const ecoSize = fs.statSync(ecoAssetPath).size;
+  assert(ecoSize >= 512 && ecoSize < 4096, `Ultra-eco H264 asset should be <4KB, got ${ecoSize}B`);
+  assert(stream.h264AccessUnits.length >= 6, 'Ultra-eco H264 loop must parse multiple Access Units');
+
+  logPass('DAVE stats diagnostics, tid=0 handling, Stream watchdog, stopStream cleanup & Ultra-Eco 2 FPS mode');
 }
 
 async function testQuestAutopilotVnFilterSafetyAndWebhooks() {

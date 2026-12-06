@@ -81,9 +81,10 @@ class StreamService {
     this.mode = 'aead_dave';
     this.gameTitle = 'VALORANT';
     this.gameId = '700136079562375258';
-    this.fps = 15;
-    this.resolution = '1280x720';
+    this.fps = 2;
+    this.resolution = '320x192';
     this.startTime = null;
+    this._lastImmediateKeyframeAt = 0;
 
     this.streamerSessionId = null;
     this.streamerVoiceServer = null;
@@ -118,7 +119,7 @@ class StreamService {
       viewerUsername: null,
       viewerReconnectAttempts: 0,
       // Real AEAD + DAVE protocol metrics
-      protocolSummary: `Voice v8 • WebRTC DTLS-SRTP • DAVE v${getMaxDaveProtocolVersion()}`,
+      protocolSummary: `Voice v8 • DAVE v${getMaxDaveProtocolVersion()} • Siêu tiết kiệm 2 FPS (<2 MB/h)`,
       rtcConnected: false,
       voiceRtcConnected: false,
       viewerVoiceRtcConnected: false,
@@ -234,11 +235,20 @@ class StreamService {
     return entry;
   }
 
-  _triggerImmediateKeyframe() {
+  _resolveEffectiveFps() {
+    // Ultra-eco mode caps stream frame rate to 2 FPS (~1.8 kbps H.264) to stay under 5 GB/month cloud limits
+    return 2;
+  }
+
+  _triggerImmediateKeyframe(force = false) {
+    const now = Date.now();
+    if (!force && now - this._lastImmediateKeyframeAt < 1500) {
+      return;
+    }
+    this._lastImmediateKeyframeAt = now;
     this.frameCursor = 0;
     if (this.isRunning && this.streamRtc?.ready && this.h264AccessUnits.length > 0) {
-      const targetFps = this.mode === 'aead_dave_keepalive' ? 2 : Math.max(5, Math.min(30, this.fps || 15));
-      this.streamRtc.sendH264AccessUnit(this.h264AccessUnits[0], targetFps);
+      this.streamRtc.sendH264AccessUnit(this.h264AccessUnits[0], this._resolveEffectiveFps());
     }
   }
 
@@ -269,25 +279,30 @@ class StreamService {
   }
 
   /**
-   * Generates a lightweight cyclic H.264 Baseline Annex-B asset ONCE (no permanent FFmpeg CPU loop)
+   * Generates a tiny static-black H.264 Baseline Annex-B asset ONCE (320x192 @ 2 FPS, ~1.8 kbps)
    * and splits it into complete Access Units ready for DAVE + AEAD RTP transmission.
    */
-  async ensureIdleH264AccessUnits(fps = 15) {
+  async ensureIdleH264AccessUnits(_fps = 2) {
     const assetDir = path.join(__dirname, '../assets');
     if (!fs.existsSync(assetDir)) fs.mkdirSync(assetDir, { recursive: true });
 
-    const h264Path = path.join(assetDir, 'stream_idle_baseline.h264');
-    if (!fs.existsSync(h264Path) || fs.statSync(h264Path).size < 4096) {
+    // Remove legacy high-bitrate 66KB asset if present so server/local runs never fall back to it
+    const legacyPath = path.join(assetDir, 'stream_idle_baseline.h264');
+    if (fs.existsSync(legacyPath)) {
+      try { fs.unlinkSync(legacyPath); } catch {}
+    }
+
+    const h264Path = path.join(assetDir, 'stream_eco_black_v2.h264');
+    if (!fs.existsSync(h264Path) || fs.statSync(h264Path).size < 512) {
       if (!ffmpegPath) {
-        throw new Error('Không tìm thấy ffmpeg-static để tạo frame H.264 mẫu.');
+        throw new Error('Không tìm thấy ffmpeg-static để tạo frame H.264 siêu tiết kiệm.');
       }
-      const safeFps = Math.max(5, Math.min(30, fps));
-      this.log('Đang biên dịch bitstream H.264 Baseline (zero B-frame, single-slice, IDR mỗi 0.33s) lần đầu...');
+      this.log('Đang biên dịch bitstream H.264 Eco (320x192 đen tĩnh, 2 FPS, ~1.8 kbps)...');
       await execFileAsync(ffmpegPath, [
         '-y',
         '-f', 'lavfi',
-        '-i', `testsrc2=s=640x360:r=${safeFps}`,
-        '-t', '2',
+        '-i', 'color=c=black:s=320x192:r=2',
+        '-t', '6',
         '-c:v', 'libx264',
         '-profile:v', 'baseline',
         '-level', '3.1',
@@ -295,27 +310,27 @@ class StreamService {
         '-slices', '1',
         '-preset', 'ultrafast',
         '-pix_fmt', 'yuv420p',
-        '-g', '5',
-        '-keyint_min', '5',
+        '-g', '6',
+        '-keyint_min', '6',
         '-x264-params', 'repeat-headers=1:aud=1:slices=1:scenecut=0',
-        '-b:v', '180k',
-        '-maxrate', '240k',
-        '-bufsize', '240k',
+        '-crf', '36',
+        '-maxrate', '24k',
+        '-bufsize', '24k',
         '-an',
         '-f', 'h264',
         h264Path,
       ]);
-      this.log(`Đã tạo xong H.264 stream cache: ${h264Path} (${fs.statSync(h264Path).size} bytes)`);
+      this.log(`Đã tạo xong H.264 Eco cache: ${h264Path} (${fs.statSync(h264Path).size} bytes)`);
     }
 
     const raw = fs.readFileSync(h264Path);
     const aus = this._groupH264BufferIntoAccessUnits(raw);
     if (aus.length === 0) {
-      throw new Error('Không phân tích được frame H.264 Access Unit từ stream_idle_baseline.h264');
+      throw new Error('Không phân tích được frame H.264 Access Unit từ stream_eco_black_v2.h264');
     }
     this.h264AccessUnits = aus;
     this.frameCursor = 0;
-    this.log(`Đã nạp ${aus.length} H.264 Access Units vào RAM (< ${Math.ceil(raw.length / 1024)} KB)`);
+    this.log(`Đã nạp ${aus.length} H.264 Eco Access Units (${raw.length} bytes — Siêu tiết kiệm <2 MB/h)`);
   }
 
   _groupH264BufferIntoAccessUnits(annexBBuf) {
@@ -354,8 +369,8 @@ class StreamService {
     viewerToken = null,
     guildId,
     channelId,
-    resolution = '1280x720',
-    fps = 15,
+    resolution = '320x192',
+    fps = 2,
     mode = 'aead_dave',
     gameTitle = 'VALORANT',
     gameId = '700136079562375258',
@@ -389,8 +404,8 @@ class StreamService {
     this.mode = mode || 'aead_dave';
     this.gameTitle = gameTitle || 'VALORANT';
     this.gameId = gameId || '700136079562375258';
-    this.fps = Number(fps) || 15;
-    this.resolution = resolution || '1280x720';
+    this.fps = this._resolveEffectiveFps();
+    this.resolution = resolution || '320x192';
     this.startTime = Date.now();
     this.spectators.clear();
     this.activeWatcherIds.clear();
@@ -675,11 +690,11 @@ class StreamService {
     });
     this.streamRtc = streamRtc;
     streamRtc.on('daveReady', () => {
-      this._triggerImmediateKeyframe();
+      this._triggerImmediateKeyframe(true);
       this.emitStatus();
     });
-    streamRtc.on('sinkWants', () => this._triggerImmediateKeyframe());
-    streamRtc.on('rtcpFeedback', () => this._triggerImmediateKeyframe());
+    streamRtc.on('sinkWants', () => this._triggerImmediateKeyframe(false));
+    streamRtc.on('rtcpFeedback', () => this._triggerImmediateKeyframe(false));
     streamRtc.on('close', ({ code, reason }) => {
       if (this.streamRtc !== streamRtc || !this.isRunning) return;
       this.log(`Stream Go Live RTC ngắt kết nối (code=${code} ${reason}) -> tự động phục hồi...`, 'error');
@@ -691,7 +706,7 @@ class StreamService {
 
     await streamRtc.connect(15000);
 
-    streamRtc.setVideoState(true, 640, 360, this.fps, 2500000);
+    streamRtc.setVideoState(true, 320, 192, this._resolveEffectiveFps(), 32000);
     streamRtc.setSpeaking(2);
     this.voiceRtc?.setSpeaking(0);
 
@@ -934,8 +949,8 @@ class StreamService {
 
   _startMediaLoops() {
     this._stopMediaLoops();
-    const targetFps = this.mode === 'aead_dave_keepalive' ? 2 : Math.max(5, Math.min(30, this.fps || 15));
-    const intervalMs = Math.max(33, Math.floor(1000 / targetFps));
+    const targetFps = this._resolveEffectiveFps();
+    const intervalMs = Math.max(250, Math.floor(1000 / targetFps));
 
     this.mediaLoopTimer = setInterval(() => {
       if (!this.isRunning || !this.streamRtc || !this.streamRtc.ready) return;
@@ -948,14 +963,14 @@ class StreamService {
       this.streamRtc.sendH264AccessUnit(frame, targetFps);
     }, intervalMs);
 
-    // Send periodic Opus silence keepalive on both parent Voice RTC and Stream RTC
+    // Send periodic Opus silence keepalive every 3s on parent Voice RTC and Stream RTC
     this.opusLoopTimer = setInterval(() => {
       if (!this.isRunning) return;
       if (this.voiceRtc?.ready) this.voiceRtc.sendOpusFrame(OPUS_SILENCE_FRAME);
       if (this.streamRtc?.ready) this.streamRtc.sendOpusFrame(OPUS_SILENCE_FRAME);
       if (this.viewerVoiceRtc?.ready) this.viewerVoiceRtc.sendOpusFrame(OPUS_SILENCE_FRAME);
       this.emitStatus();
-    }, 2000);
+    }, 3000);
   }
 
   _stopMediaLoops() {
@@ -1253,8 +1268,8 @@ class StreamService {
 
     // Ask Discord SFU for video stream immediately and trigger a fresh IDR keyframe from Streamer
     streamRtc.sendMediaSinkWants({ any: 100 });
-    this._triggerImmediateKeyframe();
-    setTimeout(() => this._triggerImmediateKeyframe(), 2000);
+    this._triggerImmediateKeyframe(true);
+    setTimeout(() => this._triggerImmediateKeyframe(true), 2000);
 
     client.ws.broadcast({ op: 21, d: { stream_key: this.streamKey } });
     if (this.pingInterval) clearInterval(this.pingInterval);
@@ -1599,7 +1614,7 @@ class StreamService {
       this.viewerClient.ws.broadcast({ op: 20, d: { stream_key: this.streamKey } });
       this.viewerClient.ws.broadcast({ op: 21, d: { stream_key: this.streamKey } });
       this.viewerStreamRtc?.sendMediaSinkWants({ any: 100 });
-      this._triggerImmediateKeyframe();
+      this._triggerImmediateKeyframe(true);
       if (viewerId && this.spectators.has(viewerId)) {
         this.spectators.get(viewerId).watching = true;
       }
