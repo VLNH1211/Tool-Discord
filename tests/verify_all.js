@@ -456,6 +456,41 @@ async function testQuestAutopilotVnFilterSafetyAndWebhooks() {
   assert(webhookAlerts.some((a) => a.eventType === 'tokenExpired'), 'Expected tokenExpired webhook');
   assert(webhookAlerts.some((a) => a.eventType === 'questRestricted'), 'Expected questRestricted webhook');
 
+  // Verify instant per-quest completion webhook fires immediately even while another quest is still running
+  webhookAlerts.length = 0;
+  const mockRunner = qs._getOrCreateRunner(vault.getAccount('acc_ok'));
+  mockRunner.jobs.set('900000000000000001', {
+    questId: '900000000000000001',
+    questName: 'VN Watch Video',
+    taskType: 'WATCH_VIDEO',
+    isVideo: true,
+    targetSeconds: 30,
+    currentSeconds: 0,
+    enrolledAt: new Date().toISOString(),
+    status: 'running',
+    completed: false,
+    abortController: new AbortController(),
+  });
+  mockRunner.jobs.set('900000000000000002', {
+    questId: '900000000000000002',
+    questName: 'Desktop Game 15m',
+    taskType: 'PLAY_ON_DESKTOP',
+    isVideo: false,
+    targetSeconds: 900,
+    currentSeconds: 10,
+    status: 'running',
+    completed: false,
+    abortController: new AbortController(),
+  });
+  qs._executeVideoLoop = async (_acc, _r, job) => {
+    job.completed = true;
+    job.currentSeconds = job.targetSeconds;
+  };
+  await qs._runSingleQuestJob(vault.getAccount('acc_ok'), mockRunner, mockRunner.jobs.get('900000000000000001'), 0);
+  const doneAlert = webhookAlerts.find((a) => a.eventType === 'questCompleted');
+  assert(doneAlert, 'Expected immediate questCompleted webhook right when 1 quest completes while others run');
+  assert(doneAlert.title.includes('VN Watch Video') && doneAlert.description.includes('1'));
+
   qs.destroy();
   assert.strictEqual(qs._autopilotTimer, null, 'destroy() must clear autopilot timer');
 

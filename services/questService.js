@@ -1849,7 +1849,7 @@ class QuestService {
           `🛑 [@${account.username}] Đã hoàn tất danh sách — Không còn nhiệm vụ nào đang chạy. Đã ngắt sạch kết nối & dừng hoàn toàn 100% (0 tiến trình ngầm).`,
           'INFO'
         );
-        if (completedJobs.length > 0 && this.webhookService && typeof this.webhookService.notify === 'function') {
+        if (completedJobs.length > 1 && this.webhookService && typeof this.webhookService.notify === 'function') {
           const catalog = this.questCatalogCache.get(account.id) || [];
           const completedIds = new Set(completedJobs.map((j) => j.questId));
           const orbsEarned = catalog
@@ -1861,14 +1861,14 @@ class QuestService {
           }
           this.webhookService.notify({
             eventType: 'questCompleted',
-            dedupeKey: `quest_done:${account.id}:${completedJobs.map((j) => j.questId).sort().join(',')}`,
+            dedupeKey: `quest_batch:${account.id}:${completedJobs.map((j) => j.questId).sort().join(',')}`,
             cooldownMs: 30 * 60 * 1000,
-            title: `🏆 Hoàn Thành ${completedJobs.length} Nhiệm Vụ Discord (@${account.username})`,
-            description: `${summaryLines.join('\n')}${runner.autoClaim ? '\n\n🎁 Đã bật tự động nhận thưởng.' : '\n\n👉 Vào Discord > **Khám phá > Nhiệm vụ** để Claim Orbs ngay!'}`,
+            title: `🏆 Tổng Kết Hoàn Thành ${completedJobs.length} Nhiệm Vụ (@${account.username})`,
+            description: `${summaryLines.join('\n')}${runner.autoClaim ? '\n\n🎁 Đã hoàn tất danh sách (Auto-Claim bật).' : '\n\n👉 Vào Discord > **Khám phá > Nhiệm vụ** để Claim Orbs ngay!'}`,
             color: 0x00ff9d,
             fields: [
               { name: 'Tài khoản', value: `@${account.username}`, inline: true },
-              { name: 'Số nhiệm vụ xong', value: `${completedJobs.length}`, inline: true },
+              { name: 'Tổng nhiệm vụ xong', value: `${completedJobs.length}`, inline: true },
               { name: 'Tổng Orbs ước tính', value: `${orbsEarned > 0 ? orbsEarned : 0} Orbs`, inline: true },
             ],
           }).catch(() => {});
@@ -2000,13 +2000,37 @@ class QuestService {
         ).catch(() => {});
         this.log(`🎉 [@${account.username}] Đã cày xong 100% nhiệm vụ "${job.questName}"!`, 'SUCCESS');
 
+        let autoClaimNote = '👉 Vào Discord > **Khám phá > Nhiệm vụ** để bấm Claim Orbs!';
         if (runner.autoClaim) {
           const claimRes = await this.claimQuestReward(account.id, job.questId);
           if (claimRes.success) {
             job.lastMessage = 'Hoàn thành & Đã nhận thưởng!';
+            autoClaimNote = '🎁 Đã tự động Claim phần thưởng vào tài khoản!';
           } else if (claimRes.captchaRequired) {
             job.lastMessage = 'Xong 100% (Cần nhận trực tiếp trên Discord vì CAPTCHA)';
+            autoClaimNote = '🛡️ Discord yêu cầu CAPTCHA khi Claim — vui lòng vào Discord nhận trực tiếp!';
           }
+        }
+        if (this.webhookService && typeof this.webhookService.notify === 'function') {
+          const catalog = this.questCatalogCache.get(account.id) || [];
+          const qMeta = catalog.find((q) => q.id === job.questId);
+          const orbVal = Number(qMeta?.rewardOrbs) || 0;
+          const remainingCount = Array.from(runner.jobs.values()).filter(
+            (j) => j.questId !== job.questId && (j.status === 'running' || j.status === 'enrolling' || j.status === 'queued')
+          ).length;
+          this.webhookService.notify({
+            eventType: 'questCompleted',
+            dedupeKey: `quest_single:${account.id}:${job.questId}`,
+            cooldownMs: 30 * 60 * 1000,
+            title: `🏆 Xong Nhiệm Vụ: ${job.questName} (@${account.username})`,
+            description: `${autoClaimNote}${remainingCount > 0 ? `\n\n⏳ Còn **${remainingCount}** nhiệm vụ khác đang tiếp tục cày trong hàng đợi.` : ''}`,
+            color: 0x05ffa1,
+            fields: [
+              { name: 'Tài khoản', value: `@${account.username}`, inline: true },
+              { name: 'Loại', value: job.taskType || (job.isVideo ? 'VIDEO' : 'GAME'), inline: true },
+              { name: 'Phần thưởng', value: orbVal > 0 ? `${orbVal} Orbs` : (qMeta?.rewardName || 'Quest Reward'), inline: true },
+            ],
+          }).catch(() => {});
         }
         this._broadcastUpdate(runner);
       }

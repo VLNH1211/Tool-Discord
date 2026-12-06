@@ -182,9 +182,14 @@ class WebhookService {
 
     try {
       const res = await this.http.post(this.webhookUrl, payload, {
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'User-Agent': 'SAMURAI-MissionControl/6.0',
+        },
         timeout: 6000,
       });
+      this.log(`🔔 Đã gửi thông báo Discord Webhook (${eventType}) -> HTTP ${res.status}.`, 'INFO');
       return { success: true, status: res.status };
     } catch (err) {
       const status = err.response?.status;
@@ -222,7 +227,11 @@ class WebhookService {
         ],
       },
       {
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'User-Agent': 'SAMURAI-MissionControl/6.0',
+        },
         timeout: 6000,
       }
     );
