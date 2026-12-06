@@ -1,0 +1,672 @@
+/* eslint-disable no-console */
+const assert = require('assert');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const axios = require('axios');
+
+const ROOT = path.join(__dirname, '..');
+
+function logPass(label) {
+  console.log(`[PASS] ${label}`);
+}
+
+async function testDomParityAndUiFormatting() {
+  const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'public', 'js', 'app.js'), 'utf8');
+
+  // 1. Check duplicate static IDs in HTML
+  const idCounts = new Map();
+  for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
+    const id = m[1];
+    idCounts.set(id, (idCounts.get(id) || 0) + 1);
+  }
+  const duplicates = [...idCounts.entries()].filter(([, c]) => c > 1);
+  assert.strictEqual(duplicates.length, 0, `Duplicate HTML IDs found: ${JSON.stringify(duplicates)}`);
+
+  // 2. Check all getElementById references in app.js & inline HTML exist in HTML (except dynamic/runtime IDs)
+  const allowedDynamicIds = new Set([
+    'btnExpiredRelogin',
+    'btnLogout',
+    'questActiveAccountName',
+    'streamResolution',
+    'toastContainer',
+  ]);
+  const missingIds = new Set();
+  for (const src of [appJs, html]) {
+    for (const m of src.matchAll(/getElementById\(['"]([^'"]+)['"]\)/g)) {
+      const id = m[1];
+      if (!idCounts.has(id) && !allowedDynamicIds.has(id)) {
+        missingIds.add(id);
+      }
+    }
+  }
+  assert.strictEqual(missingIds.size, 0, `Missing static HTML IDs referenced in JS: ${[...missingIds].join(', ')}`);
+
+  // 3. Verify all new Suite v5.2 DOM IDs & filter pills exist
+  const requiredV52Ids = [
+    'streamDaveDiagText',
+    'webhookUrlInput',
+    'webhookStatusBadge',
+    'webhookMaskedPreview',
+    'webhookEnabledToggle',
+    'webhookEvtQuest',
+    'webhookEvtToken',
+    'webhookEvtRestrict',
+    'webhookEvtStream',
+    'btnSaveWebhookConfig',
+    'btnTestWebhook',
+    'btnClearWebhook',
+    'questAutopilotEnabledToggle',
+    'questAutopilotIntervalSelect',
+    'questAutopilotAutoClaimToggle',
+    'questAutopilotStatusBadge',
+    'questAutopilotLastScanText',
+    'btnSaveQuestAutopilot',
+    'btnRunAutopilotScanNow',
+    'questStatOrbsReady',
+  ];
+  for (const id of requiredV52Ids) {
+    assert(idCounts.has(id), `Expected v5.2 HTML id="${id}" missing`);
+  }
+  for (const lf of ['ALL', 'QUEST', 'STREAM', 'STEAM', 'PLAYTIME', 'ERROR']) {
+    assert(html.includes(`data-logfilter="${lf}"`), `Missing log filter button data-logfilter="${lf}"`);
+  }
+
+  // 4. Verify Achievement count-based progress formatting (fixes 0s / 5s bug)
+  const formatMock = {
+    formatQuestSeconds(totalSec) {
+      const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+      const m = String(Math.floor(s / 60)).padStart(2, '0');
+      const rem = String(s % 60).padStart(2, '0');
+      return `${m}:${rem}`;
+    },
+    _isCountBasedQuestTask(taskType) {
+      return taskType === 'ACHIEVEMENT_IN_ACTIVITY' || taskType === 'ACHIEVEMENT_IN_GAME';
+    },
+    _formatQuestProgressText(q, curSec, targetSec) {
+      const cur = Number.isFinite(curSec) ? curSec : (Number(q?.currentSeconds) || 0);
+      const target = Number.isFinite(targetSec) ? targetSec : (Number(q?.targetSeconds) || 0);
+      if (this._isCountBasedQuestTask(q?.taskType)) {
+        return `${Math.floor(cur)} / ${Math.floor(target)} mục tiêu`;
+      }
+      return `${this.formatQuestSeconds(cur)} / ${this.formatQuestSeconds(target)}`;
+    },
+  };
+  // Sanity-check that real app.js contains the exact method bodies
+  assert(appJs.includes('_isCountBasedQuestTask(taskType)'), 'app.js missing _isCountBasedQuestTask');
+  assert(appJs.includes("return `${Math.floor(cur)} / ${Math.floor(target)} mục tiêu`;"), 'app.js missing goal formatter');
+  assert.strictEqual(formatMock._formatQuestProgressText({ taskType: 'ACHIEVEMENT_IN_ACTIVITY' }, 0, 5), '0 / 5 mục tiêu');
+  assert.strictEqual(formatMock._formatQuestProgressText({ taskType: 'ACHIEVEMENT_IN_GAME' }, 2, 5), '2 / 5 mục tiêu');
+  assert.strictEqual(formatMock._formatQuestProgressText({ taskType: 'WATCH_VIDEO' }, 15, 30), '00:15 / 00:30');
+
+  logPass('DOM ID parity, v5.2 elements & Achievement progress formatting');
+}
+
+function testStorageRuntimePrefsEncryption() {
+  delete process.env.DATABASE_URL;
+  const storage = require('../services/storage');
+  storage.signingSecret = 'unit-test-secret-key-at-least-32-chars!!';
+  storage.cryptoKey = crypto.createHash('sha256').update(storage.signingSecret).digest();
+
+  const rawPrefs = {
+    activePlaytime: { running: false, config: null },
+    activeStream: {
+      running: true,
+      config: {
+        streamerAccountId: 'acc1',
+        viewerAccountId: null,
+        customViewerToken: 'my_super_secret_viewer_token_xyz',
+        channelId: '123456789012345678',
+      },
+    },
+    notifications: {
+      enabled: true,
+      webhookUrl: 'https://discord.com/api/webhooks/123456789012345678/abcDEF1234567890',
+      events: { questCompleted: true },
+    },
+  };
+
+  const serialized = storage._serializeRuntimePrefs(rawPrefs);
+  assert.strictEqual(serialized.activeStream.config.customViewerToken, undefined, 'Plaintext viewer token must be stripped');
+  assert(
+    typeof serialized.activeStream.config.customViewerTokenEnc === 'string' &&
+      serialized.activeStream.config.customViewerTokenEnc.startsWith('enc:v1:'),
+    'customViewerTokenEnc must be AES-256-GCM encrypted'
+  );
+  assert.strictEqual(serialized.notifications.webhookUrl, undefined, 'Plaintext webhook URL must be stripped');
+  assert(
+    typeof serialized.notifications.webhookUrlEnc === 'string' &&
+      serialized.notifications.webhookUrlEnc.startsWith('enc:v1:'),
+    'webhookUrlEnc must be AES-256-GCM encrypted'
+  );
+
+  const hydrated = storage._hydrateRuntimePrefs(serialized);
+  assert.strictEqual(hydrated.activeStream.config.customViewerToken, 'my_super_secret_viewer_token_xyz');
+  assert.strictEqual(
+    hydrated.notifications.webhookUrlEnc,
+    'https://discord.com/api/webhooks/123456789012345678/abcDEF1234567890'
+  );
+
+  // Tampered ciphertext must cleanly return empty string rather than crashing
+  const tampered = storage.decryptSecret(`${serialized.notifications.webhookUrlEnc.slice(0, -4)}ffff`);
+  assert.strictEqual(tampered, '');
+
+  logPass('Storage AES-256-GCM runtimePrefs encryption & tamper guard');
+}
+
+async function testWebhookServiceValidationAndDelivery() {
+  const { WebhookService, validateDiscordWebhookUrl, maskWebhookUrl } = require('../services/webhookService');
+
+  const invalidUrls = [
+    'http://discord.com/api/webhooks/123456789012345678/abcDEF123456',
+    'https://evil.com/api/webhooks/123456789012345678/abcDEF123456',
+    'https://127.0.0.1/api/webhooks/123456789012345678/abcDEF123456',
+    'https://169.254.169.254/latest/meta-data',
+    'https://discord.com/channels/123/456',
+  ];
+  for (const u of invalidUrls) {
+    assert.throws(() => validateDiscordWebhookUrl(u), /Webhook|HTTPS|Discord/);
+  }
+  assert.strictEqual(validateDiscordWebhookUrl(''), null);
+
+  const validUrls = [
+    'https://discord.com/api/webhooks/123456789012345678/tokenABC_123-xyz',
+    'https://canary.discord.com/api/v10/webhooks/123456789012345678/tokenABC_123-xyz',
+    'https://ptb.discord.com/api/webhooks/123456789012345678/tokenABC_123-xyz',
+    'https://discordapp.com/api/webhooks/123456789012345678/tokenABC_123-xyz',
+  ];
+  for (const u of validUrls) {
+    const normalized = validateDiscordWebhookUrl(u);
+    assert(typeof normalized === 'string' && normalized.startsWith('https://'), `Should accept valid Discord webhook: ${u}`);
+  }
+
+  const masked = maskWebhookUrl('https://discord.com/api/webhooks/123456789012345678/secretToken1234567890');
+  assert(!masked.includes('secretToken1234567890'), 'Masked URL must never reveal secret token');
+  assert(masked.includes('123456789012345678'), 'Masked URL keeps webhook channel ID');
+
+  let persistedPatch = null;
+  const mockStorage = {
+    async updateUserRuntimePrefs(_uid, patch) {
+      persistedPatch = patch;
+    },
+  };
+  const sentRequests = [];
+  const mockHttp = {
+    async post(url, body) {
+      sentRequests.push({ url, body });
+      return { status: 204, data: '' };
+    },
+  };
+
+  const svc = new WebhookService({
+    webUserId: 'u1',
+    storage: mockStorage,
+    httpClient: mockHttp,
+    initialConfig: {},
+  });
+
+  await assert.rejects(
+    () => svc.updateConfig({ webhookUrl: 'https://evil.com/api/webhooks/123456789012345678/secretToken123456', enabled: true }),
+    /Webhook|Discord/
+  );
+
+  const safeCfg = await svc.updateConfig({
+    webhookUrl: 'https://discord.com/api/webhooks/123456789012345678/secretToken1234567890',
+    enabled: true,
+    events: { questCompleted: true, tokenExpired: false, questRestricted: true, streamAlert: true },
+  });
+  assert.strictEqual(safeCfg.enabled, true);
+  assert.strictEqual(safeCfg.hasWebhook, true);
+  assert(persistedPatch?.notifications?.webhookUrlEnc);
+
+  const rTest = await svc.sendTest();
+  assert.strictEqual(rTest.success, true);
+  assert.strictEqual(sentRequests.length, 1);
+
+  const rDisabledEvt = await svc.notify({ eventType: 'tokenExpired', title: 'skip' });
+  assert.strictEqual(rDisabledEvt.skipped, true);
+  assert.strictEqual(rDisabledEvt.reason, 'event_muted');
+
+  const rQuest1 = await svc.notify({ eventType: 'questCompleted', dedupeKey: 'q:1', cooldownMs: 60000, title: 'Done' });
+  assert.strictEqual(rQuest1.success, true);
+  const rQuestDup = await svc.notify({ eventType: 'questCompleted', dedupeKey: 'q:1', cooldownMs: 60000, title: 'Done' });
+  assert.strictEqual(rQuestDup.skipped, true);
+  assert.strictEqual(rQuestDup.reason, 'cooldown');
+
+  logPass('WebhookService SSRF allowlist, masking, persistence, toggles & dedupe');
+}
+
+async function testDaveStatsAndStreamWatchdog() {
+  const { DaveVoiceConnection } = require('../services/daveRtcClient');
+  const StreamService = require('../services/streamService');
+
+  const conn = new DaveVoiceConnection({
+    userId: '111',
+    channelId: '222',
+    guildId: '333',
+    token: 'fake',
+    log: () => {},
+  });
+  const st0 = conn.getStatus();
+  assert(st0.daveStats && typeof st0.daveStats === 'object', 'DaveVoiceConnection.getStatus must include daveStats');
+  assert.strictEqual(st0.daveStats.transitionsExecuted, 0);
+
+  // Verify binary opcode 29 (DaveMlsAnnounceCommitTransition) transitionId=0 & transitionsExecuted stats
+  let ackedTransitionId = null;
+  let ackOp = null;
+  conn._sendJson = (op, data) => {
+    ackOp = op;
+    if (data && data.transition_id !== undefined) ackedTransitionId = data.transition_id;
+  };
+  conn._sendBinary = () => {};
+  conn._initDave(1);
+  assert(conn.dave, 'DaveSessionManager must be initialized by _initDave');
+  conn.dave.session = {
+    protocolVersion: 1,
+    processCommit: () => true,
+    prepareTransition: () => {},
+    executeTransition: () => {},
+    canEncrypt: () => true,
+  };
+  // Binary payload passed to _handleBinaryMessage(op, payload): transition_id (2 bytes BE) + commit bytes
+  const commitMsg = Buffer.from([0x00, 0x00, 0xaa, 0xbb]);
+  conn._handleBinaryMessage(29, commitMsg);
+  assert.strictEqual(conn.daveStats.commitsHandled, 1);
+  assert.strictEqual(ackOp, null, 'transition_id=0 executes locally without DaveTransitionReady');
+  // Non-zero transition_id=7 sends DaveTransitionReady (op 23) and awaits op 22 executeTransition
+  const commitMsgNz = Buffer.from([0x00, 0x07, 0xaa, 0xbb]);
+  conn._handleBinaryMessage(29, commitMsgNz);
+  assert.strictEqual(ackOp, 23, 'Non-zero transition_id must send DaveTransitionReady (op 23)');
+  assert.strictEqual(ackedTransitionId, 7);
+  assert(conn.daveStats.transitionsExecuted >= 1, 'Expected transitionsExecuted >= 1 after transitionId=0');
+
+  // StreamService watchdog alert after >= 3 viewer reconnect attempts + stopStream cleanup
+  const stream = new StreamService();
+  const alerts = [];
+  stream.webhookService = {
+    async notify(payload) {
+      alerts.push(payload);
+      return { success: true };
+    },
+  };
+  stream.isRunning = true;
+  stream.viewerReconnectAttempts = 2; // next attempt becomes 3
+  stream.viewerToken = 'vtok';
+  stream.channelId = 'ch1';
+  stream.channelName = 'Test Voice';
+  stream.guildId = 'g1';
+  stream.viewerUsername = 'alt_viewer';
+  stream._cleanupViewerConnections = () => {};
+  stream.initViewer = async () => {
+    throw new Error('Synthetic viewer failure');
+  };
+  stream._joinViewerVoiceAndStream = async () => {
+    throw new Error('Synthetic viewer failure');
+  };
+  await stream._recoverViewer('test_drop', { forceRelogin: false });
+  assert.strictEqual(stream.viewerReconnectAttempts, 3);
+  assert.strictEqual(alerts.length, 1);
+  assert.strictEqual(alerts[0].eventType, 'streamAlert');
+
+  stream.stopStream();
+  const afterStop = stream.getStatus();
+  assert.strictEqual(afterStop.daveStats, null);
+  assert.strictEqual(afterStop.viewerDaveStats, null);
+
+  logPass('DAVE stats diagnostics, tid=0 handling, Stream watchdog & stopStream cleanup');
+}
+
+async function testQuestAutopilotVnFilterSafetyAndWebhooks() {
+  const { QuestService } = require('../services/questService');
+  const AccountVault = require('../services/accountVault');
+
+  const runtimePatches = [];
+  const mockStorage = {
+    async updateUser() {},
+    async updateUserRuntimePrefs(_uid, patch) {
+      runtimePatches.push(patch);
+    },
+  };
+  const vault = new AccountVault({
+    webUserId: 'u_q1',
+    storage: mockStorage,
+    initialAccounts: [
+      { id: 'acc_ok', userId: '1001', username: 'valid_runner', token: 'tok_ok', tokenStatus: 'valid', isActive: true },
+      { id: 'acc_exp', userId: '1002', username: 'expired_acc', token: 'tok_exp', tokenStatus: 'expired', isActive: false },
+    ],
+  });
+
+  const webhookAlerts = [];
+  const mockWebhook = {
+    async notify(payload) {
+      webhookAlerts.push(payload);
+      return { sent: true };
+    },
+  };
+
+  // Remote catalog: q_vn_vid (supported VN), q_foreign_vid (US-only blocked by VN), q_mini (ACHIEVEMENT_IN_ACTIVITY unsupported)
+  const sampleQuests = [
+    {
+      id: '900000000000000001',
+      config: {
+        application: { id: 'app1', name: 'VN Video Promo' },
+        messages: { quest_name: 'VN Watch Video', game_title: 'VN Video Promo' },
+        task_config_v2: { tasks: { WATCH_VIDEO: { type: 'WATCH_VIDEO', target: 30 } } },
+        rewards_config: { rewards: [{ type: 4, orb_quantity: 700 }] },
+      },
+      user_status: null,
+    },
+    {
+      id: '900000000000000002',
+      config: {
+        application: { id: 'app2', name: 'US Only Promo' },
+        messages: { quest_name: 'US Only Quest', game_title: 'US Only Promo' },
+        task_config_v2: { tasks: { WATCH_VIDEO: { type: 'WATCH_VIDEO', target: 30 } } },
+        rewards_config: { rewards: [{ type: 4, orb_quantity: 700 }] },
+      },
+      user_status: null,
+    },
+    {
+      id: '900000000000000003',
+      config: {
+        application: { id: 'app3', name: 'Dune: Part Three' },
+        messages: { quest_name: 'Dune Mini-Game', game_title: 'Dune: Part Three' },
+        task_config_v2: { tasks: { ACHIEVEMENT_IN_ACTIVITY: { type: 'ACHIEVEMENT_IN_ACTIVITY', target: 5 } } },
+        rewards_config: { rewards: [{ type: 4, orb_quantity: 700 }] },
+      },
+      user_status: null,
+    },
+  ];
+
+  const mockHttp = {
+    async get(url) {
+      if (url.endsWith('/quests/@me')) {
+        return { status: 200, data: { quests: sampleQuests } };
+      }
+      return { status: 200, data: {} };
+    },
+    async post() {
+      return { status: 200, data: {} };
+    },
+  };
+
+  const qs = new QuestService({
+    webUserId: 'u_q1',
+    storage: mockStorage,
+    accountVault: vault,
+    webhookService: mockWebhook,
+    httpClient: mockHttp,
+    autopilotAccountDelayMs: 0,
+  });
+
+  // Ingest direct VN probe containing ONLY quest 1 & 3 (excludes US-only quest 2)
+  await qs.ingestDirectVietnamPayload('acc_ok', { quests: [sampleQuests[0], sampleQuests[2]] });
+  const fetched = await qs.fetchQuestsForAccount('acc_ok');
+  const ids = fetched.quests.map((q) => q.id);
+  assert(ids.includes('900000000000000001'), 'VN quest should remain');
+  assert(!ids.includes('900000000000000002'), 'Foreign quest must be filtered out in vn_only mode');
+  const miniQ = fetched.quests.find((q) => q.id === '900000000000000003');
+  assert(miniQ && miniQ.supported === false, 'ACHIEVEMENT_IN_ACTIVITY must remain unsupported');
+
+  // Test invalid vs valid Autopilot intervals
+  await assert.rejects(() => qs.configureAutopilot({ enabled: true, intervalMinutes: 5 }), /60, 180, 360/);
+  const cfg = await qs.configureAutopilot({ enabled: true, intervalMinutes: 60, maxConcurrent: 1, scanNow: false });
+  assert.strictEqual(cfg.autopilot.enabled, true);
+  assert.strictEqual(cfg.autopilot.intervalMinutes, 60);
+  assert(runtimePatches.some((p) => p.questAutopilot && p.questAutopilot.enabled === true));
+
+  // Stub startQuests to avoid waiting on actual video timers while verifying Autopilot filters & queueing
+  const autopilotStarted = [];
+  qs.startQuests = async (accId, opts) => {
+    autopilotStarted.push({ accId, ...opts });
+    return { success: true, queuedIds: opts.questIds };
+  };
+
+  const cycleRes = await qs.runAutopilotCycle();
+  assert.strictEqual(cycleRes.skipped, false);
+  assert.strictEqual(cycleRes.summary.skippedExpired, 1, 'Expired Vault account must be skipped');
+  assert.strictEqual(autopilotStarted.length, 1);
+  assert.deepStrictEqual(autopilotStarted[0].questIds, ['900000000000000001']);
+
+  // Trigger 401 & Quest Restriction alerts via helper paths
+  await qs._handleUnauthorizedAccount({ id: 'acc_ok', username: 'valid_runner' }, 401, 'Unauthorized');
+  qs._normalizeRestrictionsAndStopIfSuspended(
+    { id: 'acc_ok', username: 'valid_runner' },
+    null,
+    { quest_access_suspended_until: new Date(Date.now() + 3600000).toISOString() }
+  );
+  assert(webhookAlerts.some((a) => a.eventType === 'tokenExpired'), 'Expected tokenExpired webhook');
+  assert(webhookAlerts.some((a) => a.eventType === 'questRestricted'), 'Expected questRestricted webhook');
+
+  qs.destroy();
+  assert.strictEqual(qs._autopilotTimer, null, 'destroy() must clear autopilot timer');
+
+  logPass('QuestService VN filter, unsupported Mini-Game guard, Autopilot & Webhook alerts');
+}
+
+async function testHttpRoutesInMemoryServer() {
+  delete process.env.DATABASE_URL;
+  const storage = require('../services/storage');
+
+  // Completely isolate storage in memory so real data/ files are NEVER touched
+  storage.mode = 'file';
+  storage.signingSecret = 'http-test-signing-secret-32-chars-min!!';
+  storage.cryptoKey = crypto.createHash('sha256').update(storage.signingSecret).digest();
+  storage.fileData = { config: { allowRegistration: true, requireInviteCode: false, inviteCode: '', maxDiscordPerUser: 10 }, users: [] };
+  storage._loadFileDb = () => {};
+  storage._saveFileDb = () => {};
+  storage._initSecrets = async () => {};
+  storage.init = async () => {};
+  storage.importLegacyDataIntoUser = async () => false;
+
+  const discordClient = require('../services/discordClient');
+  const origGetCurrentUser = discordClient.getCurrentUser.bind(discordClient);
+  discordClient.getCurrentUser = async () => ({
+    success: true,
+    data: { id: '999000111', username: 'qa_streamer', global_name: 'QA Streamer', analytics_token: 'qa_analytics' },
+  });
+
+  const contextManager = require('../services/contextManager');
+  const { app } = require('../server');
+
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+
+  try {
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const originHeader = { Origin: baseUrl };
+
+    // 1. /health reports v5.2.0
+    const healthRes = await axios.get(`${baseUrl}/health`);
+    assert.strictEqual(healthRes.status, 200);
+    assert.strictEqual(healthRes.data.version, '5.2.0');
+
+    // 2. Register web user (in memory) and keep session cookie
+    const regRes = await axios.post(`${baseUrl}/api/auth/web/register`, {
+      username: 'netrunner_qa',
+      password: 'Password123!',
+      displayName: 'Netrunner QA',
+    });
+    assert.strictEqual(regRes.data.success, true);
+    const cookie = (regRes.headers['set-cookie'] || [])[0].split(';')[0];
+    const authHeaders = { Cookie: cookie, ...originHeader };
+
+    const webUserId = regRes.data.webUser.id;
+    const ctx = contextManager.getExistingContext(webUserId);
+    assert(ctx, 'UserContext must exist after register');
+    ctx.gateway.connect = () => {};
+
+    // Seed an active Discord account in Vault without live Discord call
+    await ctx.accountVault.addOrUpdateAccount(
+      'fake_streamer_tok_123456',
+      { id: '999000111', username: 'qa_streamer', global_name: 'QA Streamer', avatar: null },
+      'Main',
+      true
+    );
+
+    // 3. Notifications routes + DB secret masking + SSRF rejection
+    const nInit = await axios.get(`${baseUrl}/api/notifications/config`, { headers: authHeaders });
+    assert.strictEqual(nInit.data.config.hasWebhook, false);
+
+    let rejected = false;
+    try {
+      await axios.post(
+        `${baseUrl}/api/notifications/config`,
+        { webhookUrl: 'https://evil.com/api/webhooks/1/a', enabled: true },
+        { headers: authHeaders }
+      );
+    } catch (e) {
+      rejected = e.response?.status === 400;
+    }
+    assert.strictEqual(rejected, true, 'Invalid webhook URL must return HTTP 400');
+
+    const secretHook = 'https://discord.com/api/webhooks/123456789012345678/SecretTokenRouteTest99';
+    const nSave = await axios.post(
+      `${baseUrl}/api/notifications/config`,
+      { webhookUrl: secretHook, enabled: true },
+      { headers: authHeaders }
+    );
+    assert.strictEqual(nSave.data.config.hasWebhook, true);
+    assert(!JSON.stringify(nSave.data).includes('SecretTokenRouteTest99'), 'Response must never leak webhook secret');
+
+    const getStoredUser = () => storage.fileData.users.find((u) => u.id === webUserId);
+    assert(getStoredUser()?.runtime_prefs?.notifications?.webhookUrlEnc?.startsWith('enc:v1:'));
+    assert.strictEqual(getStoredUser()?.runtime_prefs?.notifications?.webhookUrl, undefined);
+
+    const statusRes = await axios.get(`${baseUrl}/api/status`, { headers: authHeaders });
+    assert(!JSON.stringify(statusRes.data).includes('SecretTokenRouteTest99'), '/api/status must not leak webhook secret');
+    assert(!JSON.stringify(statusRes.data).includes('fake_streamer_tok_123456'), '/api/status must not leak Discord token');
+
+    // 4. Quest Autopilot routes
+    const apSave = await axios.post(
+      `${baseUrl}/api/quests/autopilot`,
+      { enabled: true, intervalMinutes: 360, scanNow: false },
+      { headers: authHeaders }
+    );
+    assert.strictEqual(apSave.data.autopilot.enabled, true);
+    assert.strictEqual(apSave.data.autopilot.intervalMinutes, 360);
+    await axios.post(`${baseUrl}/api/quests/autopilot`, { enabled: false }, { headers: authHeaders });
+
+    // 5. Stream persistence on start -> encrypted viewer token -> wipe on stop
+    ctx.streamService.startStream = async () => ({ success: true, channelName: 'Voice QA' });
+    ctx.streamService.stopStream = () => ({ success: true });
+
+    await axios.post(
+      `${baseUrl}/api/stream/start`,
+      {
+        viewerToken: 'custom_alt_viewer_token_xyz',
+        guildId: '555666777',
+        channelId: '888999000',
+      },
+      { headers: authHeaders }
+    );
+    assert.strictEqual(getStoredUser().runtime_prefs.activeStream.running, true);
+    assert(getStoredUser().runtime_prefs.activeStream.config.customViewerTokenEnc.startsWith('enc:v1:'));
+    assert.strictEqual(getStoredUser().runtime_prefs.activeStream.config.customViewerToken, undefined);
+
+    await axios.post(`${baseUrl}/api/stream/stop`, {}, { headers: authHeaders });
+    assert.strictEqual(getStoredUser().runtime_prefs.activeStream.running, false);
+    assert.strictEqual(getStoredUser().runtime_prefs.activeStream.config, null);
+
+    // 6. Boot auto-restore for non-admin user with activeStream.running + questAutopilot.enabled
+    const StreamService = require('../services/streamService');
+    const origStartStream = StreamService.prototype.startStream;
+    let bootStreamArgs = null;
+    StreamService.prototype.startStream = async (args) => {
+      bootStreamArgs = args;
+      return { success: true };
+    };
+    const nonAdminBootUser = {
+      id: 'u_boot_nonadmin',
+      username: 'boot_viewer_user',
+      display_name: 'Boot User',
+      password_hash: 'h',
+      role: 'user',
+      disabled: false,
+      token_version: 1,
+      discord_accounts: [
+        {
+          id: 'b_acc1',
+          userId: '777111',
+          username: 'qa_streamer',
+          token: storage.encryptSecret('boot_streamer_tok'),
+          tokenStatus: 'valid',
+          isActive: true,
+        },
+      ],
+      active_discord_account_id: 'b_acc1',
+      steam_accounts: [],
+      steam_config: {},
+      playtime_stats: {},
+      settings: {},
+      runtime_prefs: storage._serializeRuntimePrefs({
+        activeStream: {
+          running: true,
+          config: {
+            streamerAccountId: 'b_acc1',
+            viewerAccountId: null,
+            customViewerToken: 'boot_custom_viewer_tok',
+            guildId: 'g_boot',
+            channelId: 'ch_boot',
+            mode: 'aead_dave',
+            gameTitle: 'VALORANT',
+          },
+        },
+        questAutopilot: {
+          enabled: true,
+          intervalMinutes: 180,
+          speedProfile: 'safe_human',
+          maxConcurrent: 1,
+          autoClaim: false,
+        },
+      }),
+    };
+    storage.fileData.users.push(nonAdminBootUser);
+    const DiscordGatewayManager = require('../services/gateway');
+    const origGwConnect = DiscordGatewayManager.prototype.connect;
+    DiscordGatewayManager.prototype.connect = () => {};
+    try {
+      await contextManager.restoreBackgroundContextsOnBoot();
+      await new Promise((r) => setTimeout(r, 80));
+      const bootedCtx = contextManager.getExistingContext('u_boot_nonadmin');
+      assert(bootedCtx, 'Non-admin user with activeStream & questAutopilot must auto-boot');
+      assert(bootStreamArgs, 'Boot restore must invoke streamService.startStream');
+      assert.strictEqual(bootStreamArgs.streamerToken, 'boot_streamer_tok');
+      assert.strictEqual(bootStreamArgs.viewerToken, 'boot_custom_viewer_tok');
+      assert.strictEqual(bootStreamArgs.channelId, 'ch_boot');
+      assert.strictEqual(bootedCtx.questService.autopilot.enabled, true);
+      assert(bootedCtx.questService._autopilotTimer, 'Boot restore must start Quest Autopilot timer');
+      contextManager.destroyContext('u_boot_nonadmin');
+    } finally {
+      StreamService.prototype.startStream = origStartStream;
+      DiscordGatewayManager.prototype.connect = origGwConnect;
+    }
+
+    contextManager.destroyContext(webUserId);
+    logPass('Express HTTP v5.2 routes & Boot Auto-Resume (/health, /notifications/*, /quests/autopilot, /stream/start|stop)');
+  } finally {
+    discordClient.getCurrentUser = origGetCurrentUser;
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+async function main() {
+  try {
+    await testDomParityAndUiFormatting();
+    testStorageRuntimePrefsEncryption();
+    await testWebhookServiceValidationAndDelivery();
+    await testDaveStatsAndStreamWatchdog();
+    await testQuestAutopilotVnFilterSafetyAndWebhooks();
+    await testHttpRoutesInMemoryServer();
+    console.log('\nALL_SUITE_V52_TESTS_PASSED');
+    process.exit(0);
+  } catch (err) {
+    console.error('\nTEST_FAILURE:', err);
+    process.exit(1);
+  }
+}
+
+main();

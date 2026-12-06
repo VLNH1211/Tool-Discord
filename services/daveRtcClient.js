@@ -764,6 +764,14 @@ class DaveVoiceConnection extends EventEmitter {
     this.connectStartedAt = 0;
     this.stage = 'init';
     this.trace = [];
+    this.daveStats = {
+      keyPackagesSent: 0,
+      externalSenderSet: false,
+      proposalsHandled: 0,
+      commitsHandled: 0,
+      welcomesHandled: 0,
+      transitionsExecuted: 0,
+    };
   }
 
   addConnectedClients(userIds = []) {
@@ -790,6 +798,10 @@ class DaveVoiceConnection extends EventEmitter {
       daveReady: this.dave ? this.dave.ready : false,
       daveCanEncrypt: this.dave ? this.dave.canEncrypt : false,
       davePrivacyCode: this.dave ? this.dave.voicePrivacyCode : null,
+      daveStats: {
+        ...this.daveStats,
+        sessionStatus: this.dave?.session?.status ?? null,
+      },
       ping: this.ping,
       audioSsrc: this.audioSsrc,
       videoSsrc: this.videoSsrc,
@@ -1186,6 +1198,7 @@ class DaveVoiceConnection extends EventEmitter {
     try {
       switch (op) {
         case VoiceOpcodes.DaveMlsExternalSender: {
+          this.daveStats.externalSenderSet = true;
           this.dave.setExternalSender(payload);
           this.logger(`[${this.label}][DAVE] Đã nhận ExternalSender (${payload.length}B)`);
           break;
@@ -1193,6 +1206,7 @@ class DaveVoiceConnection extends EventEmitter {
         case VoiceOpcodes.DaveMlsProposals: {
           const optype = payload.length > 0 ? payload.readUInt8(0) : -1;
           const out = this.dave.processProposals(payload);
+          this.daveStats.proposalsHandled += 1;
           if (out) {
             this._sendBinary(VoiceOpcodes.DaveMlsCommitWelcome, out);
             this.logger(`[${this.label}][DAVE] Đã xử lý Proposals (op=${optype}, ${payload.length}B) -> gửi Commit/Welcome (${out.length}B)`);
@@ -1203,6 +1217,7 @@ class DaveVoiceConnection extends EventEmitter {
         }
         case VoiceOpcodes.DaveMlsAnnounceCommitTransition: {
           const { transitionId, success } = this.dave.processCommit(payload);
+          if (success) this.daveStats.commitsHandled += 1;
           this.logger(`[${this.label}][DAVE] AnnounceCommit tid=${transitionId}, ok=${success}`);
           if (success && transitionId !== 0) {
             this._sendJson(VoiceOpcodes.DaveTransitionReady, { transition_id: transitionId });
@@ -1211,6 +1226,7 @@ class DaveVoiceConnection extends EventEmitter {
         }
         case VoiceOpcodes.DaveMlsWelcome: {
           const { transitionId, success } = this.dave.processWelcome(payload, this.connectedClients);
+          if (success) this.daveStats.welcomesHandled += 1;
           this.logger(`[${this.label}][DAVE] Welcome tid=${transitionId}, ok=${success}`);
           if (success && transitionId !== 0) {
             this._sendJson(VoiceOpcodes.DaveTransitionReady, { transition_id: transitionId });
@@ -1235,6 +1251,7 @@ class DaveVoiceConnection extends EventEmitter {
     const dave = new DaveSessionManager(protocolVersion, this.userId, this.daveGroupId, this.logger);
     dave.on('keyPackage', (kp) => {
       if (!this.destroyed) {
+        this.daveStats.keyPackagesSent += 1;
         this._sendBinary(VoiceOpcodes.DaveMlsKeyPackage, kp);
         this.logger(`[${this.label}][DAVE] Đã gửi MLS KeyPackage (${kp.length}B, groupId=${this.daveGroupId})`);
       }
@@ -1246,14 +1263,16 @@ class DaveVoiceConnection extends EventEmitter {
       }
     });
     dave.on('transitioned', (info) => {
+      this.daveStats.transitionsExecuted += 1;
       this.logger(
-        `[${this.label}][DAVE] E2EE Transition hoàn tất! v=${info.protocolVersion}, ready=${info.ready}, canEncrypt=${info.canEncrypt}, privacy=${info.privacyCode || 'none'}`
+        `[${this.label}][DAVE] E2EE Transition hoàn tất! v=${info.protocolVersion}, ready=${info.ready}, canEncrypt=${info.canEncrypt}, status=${info.sessionStatus}, privacy=${info.privacyCode || 'none'}`
       );
       this.emit('daveReady', info);
     });
 
     this.dave = dave;
     if (this.pendingExternalSender) {
+      this.daveStats.externalSenderSet = true;
       dave.externalSender = Buffer.from(this.pendingExternalSender);
     }
     dave.reinit();

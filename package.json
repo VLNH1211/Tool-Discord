@@ -1,11 +1,12 @@
 {
   "name": "discord-activity-automator",
-  "version": "5.0.0",
-  "description": "Discord Activity Badges & Quests Automation Web Dashboard with Reverse-Engineered Science Telemetry",
+  "version": "5.2.0",
+  "description": "Discord Activity Badges & Quests Automation Web Dashboard with Reverse-Engineered Science Telemetry (Suite v5.2 Cyberpunk)",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "test": "node tests/verify_all.js"
   },
   "keywords": [
     "discord",

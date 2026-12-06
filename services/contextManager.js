@@ -5,6 +5,7 @@ const AccountVault = require('./accountVault');
 const TaskManager = require('./taskManager');
 const SteamBoosterService = require('./steamBooster');
 const { QuestService } = require('./questService');
+const { WebhookService } = require('./webhookService');
 const discordClient = require('./discordClient');
 
 class UserContext {
@@ -13,6 +14,12 @@ class UserContext {
     this.username = userRecord.username;
     this.gateway = new DiscordGatewayManager();
     this.streamService = new StreamService();
+    this.webhookService = new WebhookService({
+      webUserId: userRecord.id,
+      storage,
+      initialConfig: userRecord.runtimePrefs?.notifications || {},
+    });
+    this.streamService.webhookService = this.webhookService;
     this.accountVault = new AccountVault({
       webUserId: userRecord.id,
       storage,
@@ -39,11 +46,32 @@ class UserContext {
       storage,
       accountVault: this.accountVault,
       streamService: this.streamService,
+      webhookService: this.webhookService,
       initialQuestPrefs: userRecord.runtimePrefs?.questPrefs || {},
+      initialAutopilotPrefs: userRecord.runtimePrefs?.questAutopilot || {},
       onStatusChange: (payload) => this.taskManager.broadcastEvent('quest_update', payload),
       onLog: (msg, level = 'INFO') => this.taskManager.addLog(msg, level)
     });
     this.taskManager.questService = this.questService;
+    this.taskManager.webhookService = this.webhookService;
+    this.webhookService.onLog = (msg, level = 'INFO') => this.taskManager.addLog(msg, level);
+    this.accountVault.onTokenHealthChange = (acc, status, errMsg) => {
+      if (status === 'expired' && this.webhookService) {
+        this.webhookService.notify({
+          eventType: 'tokenExpired',
+          dedupeKey: `token_expired:${acc?.id || acc?.userId || acc?.username || 'active'}`,
+          cooldownMs: 30 * 60 * 1000,
+          title: `🚨 Discord Token Hết Hạn (@${acc?.username || 'unknown'})`,
+          description: `Tài khoản **@${acc?.username || 'unknown'}** gặp lỗi xác thực \`401/4004\`. Hãy mở Két Tài Khoản để cập nhật token mới.`,
+          color: 0xff0055,
+          fields: [
+            { name: 'Tài khoản Web', value: this.username, inline: true },
+            { name: 'Discord', value: `@${acc?.username || 'unknown'}`, inline: true },
+            { name: 'Chi tiết', value: String(errMsg || 'HTTP 401 Unauthorized').slice(0, 200), inline: false },
+          ],
+        }).catch(() => {});
+      }
+    };
 
     this.streamService.onStatusChange = (status, log) => {
       this.taskManager.broadcastEvent('stream_update', status);
@@ -109,6 +137,47 @@ class UserContext {
               }
             }
           }
+
+          if (autoResumeTasks && this._runtimePrefs?.activeStream?.running && this._runtimePrefs?.activeStream?.config) {
+            if (!this.streamService.isRunning) {
+              const sc = this._runtimePrefs.activeStream.config;
+              const streamerAcc = (sc.streamerAccountId && this.accountVault.getAccount(sc.streamerAccountId))
+                || this.accountVault.getAccount(activeAcc.id)
+                || this.accountVault.getActiveAccount();
+              const viewerAcc = sc.viewerAccountId ? this.accountVault.getAccount(sc.viewerAccountId) : null;
+              const streamerToken = streamerAcc?.token || activeAcc.token;
+              const viewerToken = viewerAcc?.token || sc.customViewerToken || null;
+              if (streamerToken && sc.channelId) {
+                this.streamService.startStream({
+                  streamerToken,
+                  viewerToken,
+                  guildId: sc.guildId || null,
+                  channelId: sc.channelId,
+                  resolution: sc.resolution || 720,
+                  fps: sc.fps || 30,
+                  mode: sc.mode || 'aead_dave',
+                  gameTitle: sc.gameTitle || 'VALORANT',
+                  gameId: sc.gameId || '700136079562375258',
+                }).then(() => {
+                  this.taskManager.addLog('📺 Đã tự động khôi phục Auto Streamer 24/7 sau khi máy chủ khởi động lại.', 'SUCCESS');
+                }).catch((e) => {
+                  this.taskManager.addLog(`⚠️ Không thể tự động khôi phục Stream 24/7: ${e.message}`, 'WARN');
+                  this.webhookService?.notify({
+                    eventType: 'streamAlert',
+                    dedupeKey: `stream_autoresume_fail:${sc.channelId}`,
+                    cooldownMs: 30 * 60 * 1000,
+                    title: '⚠️ Auto-Resume Stream 24/7 Thất Bại',
+                    description: `Không thể tự động bật lại Go Live trên kênh \`${sc.channelId}\` sau khi khởi động lại: ${e.message}`,
+                    color: 0xffaa00,
+                  }).catch(() => {});
+                });
+              }
+            }
+          }
+
+          if (autoResumeTasks && this.questService) {
+            this.questService.initAutopilotIfEnabled();
+          }
           return true;
         } else {
           const isExpired = res.status === 401;
@@ -173,15 +242,23 @@ class ContextManager {
       const users = await storage.listUsers();
       for (const u of users) {
         if (u.disabled) continue;
+        const hasAutoStream = Boolean(u.runtimePrefs?.activeStream?.running);
+        const hasAutoPlaytime = Boolean(u.runtimePrefs?.activePlaytime?.running);
+        const hasQuestAutopilot = Boolean(u.runtimePrefs?.questAutopilot?.enabled);
         const shouldAutoBoot =
-          Boolean(u.runtimePrefs?.activePlaytime?.running) ||
+          hasAutoPlaytime ||
+          hasAutoStream ||
+          hasQuestAutopilot ||
           Boolean(u.steamConfig?.refreshToken || u.steamConfig?.username) ||
           (u.role === 'admin' && (u.discordAccounts || []).length > 0);
 
         if (shouldAutoBoot) {
           const ctx = new UserContext(u);
           this.contexts.set(u.id, ctx);
-          ctx.hydrateActiveDiscord({ autoResumeTasks: Boolean(u.runtimePrefs?.activePlaytime?.running) }).catch(() => {});
+          ctx.hydrateActiveDiscord({ autoResumeTasks: hasAutoPlaytime || hasAutoStream }).catch(() => {});
+          if (hasQuestAutopilot) {
+            ctx.questService.initAutopilotIfEnabled();
+          }
           console.log(`[ContextManager] 🚀 Đã khởi tạo nền cho tài khoản web: ${u.username}`);
         }
       }

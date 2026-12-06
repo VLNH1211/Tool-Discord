@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>DISCORD // MISSION CONTROL — Night City Netrunner Suite v5.0</title>
+  <title>DISCORD // MISSION CONTROL — Night City Netrunner Suite v5.2</title>
 
   <!-- Cyberpunk Vietnamese-Ready Fonts: Chakra Petch (HUD) + JetBrains Mono (Telemetry) -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -56,7 +56,7 @@
       <div class="text-center space-y-3">
         <div class="inline-flex items-center space-x-2 px-3 py-1 bg-[#fcee0a]/10 border border-[#fcee0a]/40 text-[#fcee0a] text-[10px] font-mono uppercase tracking-[0.2em] font-bold cp-chamfer-sm">
           <span class="w-1.5 h-1.5 bg-[#fcee0a] animate-ping"></span>
-          <span>NIGHT CITY NETRUNNER GATEWAY // v5.1</span>
+          <span>NIGHT CITY NETRUNNER GATEWAY // v5.2</span>
         </div>
 
         <div class="w-16 h-16 mx-auto flex items-center justify-center drop-shadow-[0_0_24px_rgba(252,238,10,0.45)]">
@@ -184,7 +184,7 @@
             <h1 class="text-[#f8fbff] font-bold text-base sm:text-lg tracking-wider uppercase truncate">
               Discord <span class="text-[#fcee0a]">Mission Control</span>
             </h1>
-            <span class="bg-[#00f0ff]/12 text-[#00f0ff] border border-[#00f0ff]/40 text-[10px] px-2.5 py-0.5 font-mono font-bold uppercase tracking-wider cp-chamfer-sm whitespace-nowrap">Suite v5.0 Cyberpunk</span>
+            <span class="bg-[#00f0ff]/12 text-[#00f0ff] border border-[#00f0ff]/40 text-[10px] px-2.5 py-0.5 font-mono font-bold uppercase tracking-wider cp-chamfer-sm whitespace-nowrap">Suite v5.2 Cyberpunk</span>
           </div>
           <p class="text-[11px] text-[#8ea0be] leading-snug break-words sm:truncate">Night City HUD // Đa Tài Khoản Bảo Mật &amp; Cloud Automation 24/7</p>
         </div>
@@ -399,7 +399,7 @@
             </div>
             <div class="flex items-center justify-between text-[11px]">
               <span class="text-[#8ea0be] font-mono">PHIÊN BẢN:</span>
-              <span class="text-[#fcee0a] font-mono font-bold">Suite v5.0 Cyberpunk</span>
+              <span class="text-[#fcee0a] font-mono font-bold">Suite v5.2 Cyberpunk</span>
             </div>
           </div>
         </div>
@@ -969,6 +969,10 @@
                       <span class="text-[#8ea0be]">Mã hóa RTC &amp; DAVE:</span>
                       <span id="streamEncryptionIndicator" class="font-semibold text-[#8ea0be] font-mono text-right">Chờ kết nối</span>
                     </div>
+                    <div class="flex items-center justify-between p-2.5 bg-[#070a12] border border-[#00f0ff]/15 gap-2">
+                      <span class="text-[#8ea0be]">Chẩn đoán DAVE MLS:</span>
+                      <span id="streamDaveDiagText" class="text-[11px] text-[#8ea0be] font-mono text-right">--</span>
+                    </div>
                     <div class="flex items-center justify-between p-2.5 bg-[#070a12] border border-[#00f0ff]/15">
                       <span class="text-[#8ea0be]">Streamer (Chính):</span>
                       <span id="streamerStatusIndicator" class="font-semibold text-[#8ea0be] font-mono">Chưa kết nối</span>
@@ -1319,6 +1323,62 @@
           </div>
 
           <div id="vaultAccountsList" class="hidden"></div>
+
+          <!-- Discord Webhook Alerts Config Card -->
+          <div class="cp-card p-5 space-y-4 border border-[#00f0ff]/25">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 class="text-sm font-bold text-[#f8fbff] font-mono uppercase">🔔 Cảnh Báo Discord Webhook (24/7)</h3>
+                <p class="text-xs text-[#8ea0be] mt-0.5">
+                  Tự động báo về kênh Discord riêng khi xong Quest, Token hết hạn (401/4004), bị giới hạn Quest hoặc Stream Watcher đứt nhiều lần. URL Webhook được mã hóa AES-256-GCM trên server.
+                </p>
+              </div>
+              <span id="webhookStatusBadge" class="text-[11px] font-mono px-2.5 py-1 bg-[#161f33] text-[#8ea0be] border border-[#00f0ff]/30 shrink-0">Chưa cấu hình</span>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+              <div class="lg:col-span-7 min-w-0 space-y-1">
+                <label for="webhookUrlInput" class="text-[11px] font-mono text-[#8ea0be] block break-words">
+                  Discord Webhook URL (<span id="webhookMaskedPreview" class="text-[#00f0ff] break-all">Chưa lưu</span>)
+                </label>
+                <input type="password" id="webhookUrlInput" autocomplete="off" placeholder="https://discord.com/api/webhooks/... (bỏ trống nếu giữ link cũ)" class="w-full cp-input px-3 py-2 text-xs font-mono">
+              </div>
+              <div class="lg:col-span-5 flex flex-wrap items-center gap-2">
+                <label class="inline-flex items-center space-x-1.5 text-xs font-mono text-[#e4ecfa] bg-[#070a12] px-3 py-2 border border-[#00f0ff]/25 cursor-pointer select-none">
+                  <input type="checkbox" id="webhookEnabledToggle" class="accent-[#05ffa1] w-3.5 h-3.5 cursor-pointer">
+                  <span>Bật thông báo</span>
+                </label>
+                <button type="button" id="btnSaveWebhookConfig" class="cp-btn-yellow cp-chamfer-sm px-3.5 py-2 text-xs font-bold cursor-pointer">
+                  💾 Lưu
+                </button>
+                <button type="button" id="btnTestWebhook" class="cp-btn-cyan cp-chamfer-sm px-3 py-2 text-xs cursor-pointer">
+                  ⚡ Gửi Test
+                </button>
+                <button type="button" id="btnClearWebhook" class="cp-btn-crimson cp-chamfer-sm px-3 py-2 text-xs cursor-pointer">
+                  Xóa
+                </button>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-4 pt-1 text-xs text-[#8ea0be] font-mono">
+              <label class="inline-flex items-center space-x-1.5 cursor-pointer select-none">
+                <input type="checkbox" id="webhookEvtQuest" checked class="accent-[#05ffa1] cursor-pointer">
+                <span>Xong Quest &amp; Orbs</span>
+              </label>
+              <label class="inline-flex items-center space-x-1.5 cursor-pointer select-none">
+                <input type="checkbox" id="webhookEvtToken" checked class="accent-[#ff2a6d] cursor-pointer">
+                <span>Token Hết Hạn (401/4004)</span>
+              </label>
+              <label class="inline-flex items-center space-x-1.5 cursor-pointer select-none">
+                <input type="checkbox" id="webhookEvtRestrict" checked class="accent-[#fcee0a] cursor-pointer">
+                <span>Cảnh báo Quest Restricted</span>
+              </label>
+              <label class="inline-flex items-center space-x-1.5 cursor-pointer select-none">
+                <input type="checkbox" id="webhookEvtStream" checked class="accent-[#00f0ff] cursor-pointer">
+                <span>Sự cố Stream/Viewer</span>
+              </label>
+            </div>
+          </div>
 
           <!-- Secondary Security Grid: OAuth2 & Sessions -->
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 pt-2">
@@ -1739,6 +1799,42 @@
             </div>
           </div>
 
+          <!-- Quest Autopilot 24/7 & Orbs Ready Panel -->
+          <div class="cp-card p-3.5 border border-[#00f0ff]/25 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-xs font-bold font-mono text-[#00f0ff] uppercase tracking-wider">🤖 Quest Autopilot 24/7</span>
+                <span id="questAutopilotStatusBadge" class="text-[10px] font-mono px-2 py-0.5 bg-[#161f33] text-[#8ea0be] border border-[#00f0ff]/25">TẮT</span>
+                <span id="questStatOrbsReady" class="text-[11px] font-mono text-[#fcee0a] bg-[#fcee0a]/10 border border-[#fcee0a]/30 px-2 py-0.5">✨ 0 Orbs tiềm năng</span>
+              </div>
+              <div id="questAutopilotLastScanText" class="text-[11px] text-[#8ea0be] font-mono">
+                Tự động quét &amp; cày quest hợp lệ (giữ nguyên bộ lọc Việt Nam &amp; Hard-Stop 100%). Lần quét gần nhất: Chưa có
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2.5 text-xs shrink-0">
+              <label class="inline-flex items-center space-x-1.5 text-[#e4ecfa] font-mono cursor-pointer select-none bg-[#070a12] px-2.5 py-1.5 border border-[#00f0ff]/25">
+                <input type="checkbox" id="questAutopilotEnabledToggle" class="accent-[#05ffa1] w-3.5 h-3.5 cursor-pointer">
+                <span>Bật Autopilot</span>
+              </label>
+              <select id="questAutopilotIntervalSelect" class="cp-input px-2.5 py-1.5 text-xs font-mono">
+                <option value="60">Mỗi 1 giờ</option>
+                <option value="180" selected>Mỗi 3 giờ</option>
+                <option value="360">Mỗi 6 giờ</option>
+                <option value="720">Mỗi 12 giờ</option>
+              </select>
+              <label class="inline-flex items-center space-x-1.5 text-[#8ea0be] font-mono cursor-pointer select-none bg-[#070a12] px-2.5 py-1.5 border border-[#00f0ff]/20">
+                <input type="checkbox" id="questAutopilotAutoClaimToggle" class="accent-[#fcee0a] w-3.5 h-3.5 cursor-pointer">
+                <span>Auto Claim</span>
+              </label>
+              <button type="button" id="btnSaveQuestAutopilot" class="cp-btn-cyan cp-chamfer-sm px-3 py-1.5 font-mono cursor-pointer">
+                💾 Lưu
+              </button>
+              <button type="button" id="btnRunAutopilotScanNow" class="bg-[#070a12] hover:bg-[#161f33] text-[#05ffa1] border border-[#05ffa1]/40 px-3 py-1.5 font-mono transition-all cursor-pointer">
+                ▶ Quét ngay
+              </button>
+            </div>
+          </div>
+
           <!-- Filter & Multi-Quest Batch Controls Bar -->
           <div class="cp-card p-3.5 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
             <div class="flex flex-wrap items-center gap-2 text-xs">
@@ -1895,6 +1991,15 @@
             <span id="logCounterBadge" class="text-[11px] font-mono bg-[#101726] text-[#fcee0a] border border-[#fcee0a]/30 px-2 py-0.5">0 events</span>
           </div>
 
+          <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
+            <button type="button" data-logfilter="ALL" class="log-filter-btn cp-btn-yellow px-2.5 py-1 text-[10px] font-mono font-bold cursor-pointer">Tất cả</button>
+            <button type="button" data-logfilter="QUEST" class="log-filter-btn bg-[#070a12] hover:bg-[#161f33] text-[#8ea0be] hover:text-white px-2.5 py-1 text-[10px] font-mono border border-[#00f0ff]/20 cursor-pointer">Quests</button>
+            <button type="button" data-logfilter="STREAM" class="log-filter-btn bg-[#070a12] hover:bg-[#161f33] text-[#8ea0be] hover:text-white px-2.5 py-1 text-[10px] font-mono border border-[#00f0ff]/20 cursor-pointer">Stream/DAVE</button>
+            <button type="button" data-logfilter="STEAM" class="log-filter-btn bg-[#070a12] hover:bg-[#161f33] text-[#8ea0be] hover:text-white px-2.5 py-1 text-[10px] font-mono border border-[#00f0ff]/20 cursor-pointer">Steam</button>
+            <button type="button" data-logfilter="PLAYTIME" class="log-filter-btn bg-[#070a12] hover:bg-[#161f33] text-[#8ea0be] hover:text-white px-2.5 py-1 text-[10px] font-mono border border-[#00f0ff]/20 cursor-pointer">Playtime</button>
+            <button type="button" data-logfilter="ERROR" class="log-filter-btn bg-[#070a12] hover:bg-[#161f33] text-[#8ea0be] hover:text-white px-2.5 py-1 text-[10px] font-mono border border-[#00f0ff]/20 cursor-pointer">Lỗi</button>
+          </div>
+
           <div class="flex items-center space-x-2 text-xs">
             <button id="btnAutoScroll" class="bg-[#101726] hover:bg-[#161f33] text-[#05ffa1] px-2.5 py-1 border border-[#05ffa1]/35 font-mono cursor-pointer">
               Auto-scroll: ON
@@ -1906,7 +2011,7 @@
         </div>
 
         <div id="terminalOutput" class="terminal-window p-4 h-56 overflow-y-auto space-y-1 divide-y divide-white/[0.04]">
-          <div class="text-[#00f0ff] text-xs font-mono py-1">[NETWATCH // SYS] Discord Mission Control Suite v5.0 Cyberpunk (Auto Quest VN, Multi-User &amp; Safe Pacing) sẵn sàng.</div>
+          <div class="text-[#00f0ff] text-xs font-mono py-1">[NETWATCH // SYS] Discord Mission Control Suite v5.2 Cyberpunk (Auto Quest VN, Autopilot, Multi-User &amp; Safe Pacing) sẵn sàng.</div>
         </div>
       </div>
     </section>
@@ -1982,6 +2087,6 @@
   </div>
 
   <!-- Custom Scripts -->
-  <script src="/js/app.js?v=5.1.0"></script>
+  <script src="/js/app.js?v=5.2.0"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-// Discord Mission Control Suite v5.0 Cyberpunk - Multi-User Frontend Application Logic
+// Discord Mission Control Suite v5.2 Cyberpunk - Multi-User Frontend Application Logic
 
 class App {
   constructor() {
@@ -10,6 +10,8 @@ class App {
     this.accounts = [];
     this.autoScroll = true;
     this.activeLogFilter = 'ALL';
+    this.notificationsConfig = null;
+    this.questAutopilot = null;
     this.diversityTarget = 100;
     this.selectedPlaytimeGame = {
       id: '1402418586244612216',
@@ -209,6 +211,8 @@ class App {
     this.initSSE();
     this.fetchInitialStatus();
     this.loadSteamStatus();
+    this.loadNotificationsConfig();
+    this.loadQuestAutopilot();
 
     if (this.steamPollInterval) clearInterval(this.steamPollInterval);
     this.steamPollInterval = setInterval(() => this.loadSteamStatus(), 15000);
@@ -2432,6 +2436,27 @@ class App {
       }
     }
 
+    const daveDiagEl = document.getElementById('streamDaveDiagText');
+    if (daveDiagEl) {
+      const ds = status.daveStats;
+      if (ds && status.rtcConnected) {
+        const sReady = Boolean(status.daveReady ?? ds.daveReady);
+        const sCanEnc = Boolean(status.daveCanEncrypt ?? ds.daveCanEncrypt);
+        const daveVer = status.daveProtocolVersion ?? ds.daveProtocolVersion ?? 0;
+        const vReady = status.viewerDaveReady ?? status.viewerDaveStats?.daveReady;
+        const sState = sReady ? (sCanEnc ? 'EncryptOK' : 'Ready') : (daveVer > 0 ? 'MLS Sync' : 'Off');
+        const vState = (status.viewerDaveStats || vReady !== undefined) ? (vReady ? 'OK' : 'Wait') : '--';
+        daveDiagEl.className = `text-[11px] font-mono text-right ${sReady ? 'text-[#05ffa1]' : 'text-[#fcee0a]'}`;
+        daveDiagEl.textContent = `S:${sState}(KP:${ds.keyPackagesSent || 0},C:${ds.commitsHandled || 0},T:${ds.transitionsExecuted || 0}) • V:${vState}`;
+      } else if (status.running) {
+        daveDiagEl.className = 'text-[11px] text-[#ffae00] font-mono text-right';
+        daveDiagEl.textContent = 'Đang trao đổi khóa MLS...';
+      } else {
+        daveDiagEl.className = 'text-[11px] text-[#8ea0be] font-mono text-right';
+        daveDiagEl.textContent = '--';
+      }
+    }
+
     if (streamerIndicator) {
       if (status.streamerState === 'streaming') {
         streamerIndicator.className = 'font-semibold text-[#05ffa1] font-mono';
@@ -2892,6 +2917,9 @@ class App {
       this.questCounts = c;
     }
 
+    if (payload?.overview?.autopilot) {
+      this.updateQuestAutopilotUI(payload.overview.autopilot);
+    }
     this.updateQuestRunnerUI();
     if (needFullRerender) {
       this.renderQuestsSummaryAndGrid();
@@ -3020,7 +3048,7 @@ class App {
       const isActiveJob = q.jobStatus === 'running' || q.jobStatus === 'enrolling' || q.jobStatus === 'queued';
       if (pctEl) {
         const etaStr = isActiveJob && q.etaSeconds > 0 ? ` • còn ~${this.formatQuestSeconds(q.etaSeconds)}` : '';
-        pctEl.textContent = `${this.formatQuestSeconds(q.currentSeconds)} / ${this.formatQuestSeconds(q.targetSeconds)} (${pct}%)${etaStr}`;
+        pctEl.textContent = `${this._formatQuestProgressText(q, q.currentSeconds, q.targetSeconds)} (${pct}%)${etaStr}`;
       }
       if (barEl) {
         barEl.style.width = `${pct}%`;
@@ -3159,6 +3187,20 @@ class App {
       badge.textContent = counts.total > 0 ? `${counts.uncompleted} mở` : 'Orbs';
     }
 
+    const orbsEl = document.getElementById('questStatOrbsReady');
+    if (orbsEl) {
+      const quests = Array.isArray(this.cachedQuests) ? this.cachedQuests : [];
+      const openOrbs = quests
+        .filter(q => q.statusCategory === 'uncompleted' || q.statusCategory === 'claimable')
+        .reduce((acc, q) => acc + (Number(q.rewardOrbs) || 0), 0);
+      const claimOrbs = quests
+        .filter(q => q.statusCategory === 'claimable')
+        .reduce((acc, q) => acc + (Number(q.rewardOrbs) || 0), 0);
+      orbsEl.textContent = claimOrbs > 0
+        ? `✨ ${claimOrbs.toLocaleString('vi-VN')} Orbs chờ nhận • ${openOrbs.toLocaleString('vi-VN')} Orbs tổng mở`
+        : `✨ ${openOrbs.toLocaleString('vi-VN')} Orbs tiềm năng`;
+    }
+
     document.querySelectorAll('.quest-filter-btn').forEach(btn => {
       const active = btn.dataset.qfilter === this.questFilter;
       btn.className = active
@@ -3262,7 +3304,7 @@ class App {
               <div class="space-y-1">
                 <div class="flex items-center justify-between text-[11px] font-mono text-[#8ea0be]">
                   <span>TIẾN ĐỘ</span>
-                  <span class="q-progress-text text-[#00f0ff] cp-tabular">${this.formatQuestSeconds(q.currentSeconds)} / ${this.formatQuestSeconds(q.targetSeconds)} (${pct}%)${etaStr}</span>
+                  <span class="q-progress-text text-[#00f0ff] cp-tabular">${this._formatQuestProgressText(q, q.currentSeconds, q.targetSeconds)} (${pct}%)${etaStr}</span>
                 </div>
                 <div class="w-full cp-progress-track h-2">
                   <div class="q-progress-bar h-full cp-progress-fill" style="width: ${pct}%"></div>
@@ -3693,45 +3735,316 @@ class App {
     }
   }
 
-  // --- TERMINAL & LOGS ---
-  appendLog(log, live = true) {
-    this.logs.push(log);
-    this.updateLogCount();
-
-    // Prefer log.timestamp formatted in user's browser local timezone (hour12: false), fallback to log.time
+  _buildLogRow(log) {
     let displayTime = '';
-    if (log.timestamp) {
+    if (log?.timestamp) {
       displayTime = new Date(log.timestamp).toLocaleTimeString('vi-VN', { hour12: false });
-    } else if (log.time) {
+    } else if (log?.time) {
       displayTime = log.time;
     } else {
       displayTime = new Date().toLocaleTimeString('vi-VN', { hour12: false });
     }
-
-    const container = document.getElementById('terminalOutput');
+    const level = this.escapeHtml(log?.level || 'INFO');
     const div = document.createElement('div');
     div.className = 'log-entry';
     div.innerHTML = `
-      <span class="text-[#8ea0be] font-mono cp-tabular text-[11px] select-none">[${displayTime}]</span>
-      <span class="log-badge badge-${log.level}">${log.level}</span>
-      <span class="flex-1 font-mono text-xs text-[#e4ecfa]">${this.escapeHtml(log.message)}</span>
+      <span class="text-[#8ea0be] font-mono cp-tabular text-[11px] select-none">[${this.escapeHtml(displayTime)}]</span>
+      <span class="log-badge badge-${level}">${level}</span>
+      <span class="flex-1 font-mono text-xs text-[#e4ecfa]">${this.escapeHtml(log?.message || '')}</span>
     `;
+    return div;
+  }
 
-    container.appendChild(div);
+  // --- TERMINAL & LOGS ---
+  appendLog(log, live = true) {
+    this.logs.push(log);
+    if (this.logs.length > 300) {
+      this.logs.shift();
+    }
+    this.updateLogCount();
+
+    if (!this.matchesLogFilter(log)) return;
+    const container = document.getElementById('terminalOutput');
+    if (!container) return;
+    container.appendChild(this._buildLogRow(log));
     if (live && this.autoScroll) this.scrollToBottom();
   }
 
+  matchesLogFilter(log, filter = this.activeLogFilter) {
+    const f = String(filter || 'ALL').toUpperCase();
+    if (f === 'ALL') return true;
+    const msg = String(log?.message || '');
+    const lvl = String(log?.level || '').toUpperCase();
+    if (f === 'ERROR') return lvl === 'ERROR' || lvl === 'WARN';
+    if (f === 'QUEST') return lvl === 'QUEST' || /quest|nhiệm vụ|orbs|autopilot|video|heartbeat/i.test(msg);
+    if (f === 'STREAM') return /stream|dave|rtc|go live|khán giả|viewer|webrtc|udp|h\.264/i.test(msg);
+    if (f === 'STEAM') return /steam|asf|farm/i.test(msg);
+    if (f === 'PLAYTIME') return /playtime|cày giờ|afk|diversity|bơm/i.test(msg);
+    return true;
+  }
+
+  rerenderLogs() {
+    document.querySelectorAll('.log-filter-btn').forEach(btn => {
+      const isActive = (btn.dataset.logfilter || 'ALL') === this.activeLogFilter;
+      btn.className = isActive
+        ? 'log-filter-btn cp-btn-yellow px-2.5 py-1 text-[10px] font-mono font-bold cursor-pointer'
+        : 'log-filter-btn bg-[#070a12] hover:bg-[#161f33] text-[#8ea0be] hover:text-white px-2.5 py-1 text-[10px] font-mono border border-[#00f0ff]/20 cursor-pointer';
+    });
+
+    const container = document.getElementById('terminalOutput');
+    if (container) {
+      container.innerHTML = '';
+      this.logs.forEach(log => {
+        if (!this.matchesLogFilter(log)) return;
+        container.appendChild(this._buildLogRow(log));
+      });
+      if (this.autoScroll) this.scrollToBottom();
+    }
+    this.updateLogCount();
+  }
+
   updateLogCount() {
-    document.getElementById('logCounterBadge').textContent = `${this.logs.length} events`;
+    const badge = document.getElementById('logCounterBadge');
+    if (!badge) return;
+    if (!this.activeLogFilter || this.activeLogFilter === 'ALL') {
+      badge.textContent = `${this.logs.length} events`;
+    } else {
+      const shown = this.logs.filter(l => this.matchesLogFilter(l)).length;
+      badge.textContent = `${shown}/${this.logs.length} events`;
+    }
   }
 
   scrollToBottom() {
     const el = document.getElementById('terminalOutput');
-    el.scrollTop = el.scrollHeight;
+    if (el) el.scrollTop = el.scrollHeight;
   }
 
   clearLogs() {
     fetch('/api/logs/clear', { method: 'POST' });
+  }
+
+  _isCountBasedQuestTask(taskType) {
+    return taskType === 'ACHIEVEMENT_IN_ACTIVITY' || taskType === 'ACHIEVEMENT_IN_GAME';
+  }
+
+  _formatQuestProgressText(q, curSec, targetSec) {
+    const cur = Number.isFinite(curSec) ? curSec : (Number(q?.currentSeconds) || 0);
+    const target = Number.isFinite(targetSec) ? targetSec : (Number(q?.targetSeconds) || 0);
+    if (this._isCountBasedQuestTask(q?.taskType)) {
+      return `${Math.floor(cur)} / ${Math.floor(target)} mục tiêu`;
+    }
+    return `${this.formatQuestSeconds(cur)} / ${this.formatQuestSeconds(target)}`;
+  }
+
+  async loadQuestAutopilot() {
+    try {
+      const res = await fetch('/api/quests/autopilot');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.success && data.autopilot) {
+        this.questAutopilot = data.autopilot;
+        this.updateQuestAutopilotUI(data.autopilot);
+      }
+    } catch (_) {}
+  }
+
+  updateQuestAutopilotUI(autopilot, { preserveControls = false } = {}) {
+    if (!autopilot) return;
+    this.questAutopilot = autopilot;
+    const badge = document.getElementById('questAutopilotStatusBadge');
+    const toggle = document.getElementById('questAutopilotEnabledToggle');
+    const intervalSel = document.getElementById('questAutopilotIntervalSelect');
+    const autoClaimChk = document.getElementById('questAutopilotAutoClaimToggle');
+    const lastScanEl = document.getElementById('questAutopilotLastScanText');
+
+    if (!preserveControls) {
+      if (toggle) toggle.checked = Boolean(autopilot.enabled);
+      if (intervalSel && autopilot.intervalMinutes) intervalSel.value = String(autopilot.intervalMinutes);
+      if (autoClaimChk) autoClaimChk.checked = Boolean(autopilot.autoClaim);
+    }
+
+    if (badge) {
+      if (autopilot.scanning) {
+        badge.className = 'text-[10px] font-mono px-2 py-0.5 bg-[#00f0ff]/20 text-[#00f0ff] border border-[#00f0ff]/45 animate-pulse';
+        badge.textContent = 'ĐANG QUÉT...';
+      } else if (autopilot.enabled) {
+        const hrs = Math.round((Number(autopilot.intervalMinutes) || 180) / 60);
+        badge.className = 'text-[10px] font-mono px-2 py-0.5 bg-[#05ffa1]/15 text-[#05ffa1] border border-[#05ffa1]/45';
+        badge.textContent = `BẬT • ${hrs}H/LẦN`;
+      } else {
+        badge.className = 'text-[10px] font-mono px-2 py-0.5 bg-[#161f33] text-[#8ea0be] border border-[#00f0ff]/25';
+        badge.textContent = 'TẮT';
+      }
+    }
+
+    if (lastScanEl) {
+      const lastStr = autopilot.lastScanAt ? new Date(autopilot.lastScanAt).toLocaleString('vi-VN') : 'Chưa có';
+      const nextStr = autopilot.enabled && autopilot.nextScanAt
+        ? ` • Lần tới: ${new Date(autopilot.nextScanAt).toLocaleTimeString('vi-VN', { hour12: false })}`
+        : '';
+      const sum = autopilot.lastSummary;
+      const sumStr = sum ? ` • Lần trước: +${sum.queuedJobs || 0} quest (${sum.scannedAccounts || 0} acc)` : '';
+      lastScanEl.textContent = `Tự động quét & cày quest hợp lệ (giữ bộ lọc VN & Hard-Stop 100%). Quét gần nhất: ${lastStr}${nextStr}${sumStr}`;
+    }
+  }
+
+  async saveQuestAutopilot() {
+    const enabled = Boolean(document.getElementById('questAutopilotEnabledToggle')?.checked);
+    const intervalMinutes = parseInt(document.getElementById('questAutopilotIntervalSelect')?.value, 10) || 180;
+    const autoClaim = Boolean(document.getElementById('questAutopilotAutoClaimToggle')?.checked);
+    const wasDisabled = !this.questAutopilot?.enabled;
+
+    try {
+      const res = await fetch('/api/quests/autopilot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled,
+          intervalMinutes,
+          autoClaim,
+          speedProfile: this.getSelectedQuestSpeedProfile?.() || 'safe_human',
+          maxConcurrent: this.getSelectedQuestConcurrency?.() || 1,
+          scanNow: enabled && wasDisabled,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        return this.showToast(data.message || 'Không lưu được Quest Autopilot.', 'error');
+      }
+      this.updateQuestAutopilotUI(data.autopilot);
+      this.showToast(enabled ? '🤖 Đã bật Quest Autopilot 24/7!' : '⏸️ Đã tắt Quest Autopilot.', 'success');
+    } catch (e) {
+      this.showToast(`Lỗi lưu Autopilot: ${e.message}`, 'error');
+    }
+  }
+
+  async runAutopilotScanNow() {
+    const btn = document.getElementById('btnRunAutopilotScanNow');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/quests/autopilot/scan', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        return this.showToast(data.message || 'Hãy bật Autopilot và bấm Lưu trước khi quét ngay.', 'warn');
+      }
+      if (data.autopilot) this.updateQuestAutopilotUI(data.autopilot);
+      this.showToast(`🤖 Quét xong: khởi chạy ${data.summary?.queuedJobs || 0} nhiệm vụ mới!`, 'success');
+    } catch (e) {
+      this.showToast(`Lỗi quét Autopilot: ${e.message}`, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async loadNotificationsConfig() {
+    try {
+      const res = await fetch('/api/notifications/config');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.success && data.config) {
+        this.notificationsConfig = data.config;
+        this.updateNotificationsUI(data.config);
+      }
+    } catch (_) {}
+  }
+
+  updateNotificationsUI(cfg) {
+    if (!cfg) return;
+    this.notificationsConfig = cfg;
+    const badge = document.getElementById('webhookStatusBadge');
+    const preview = document.getElementById('webhookMaskedPreview');
+    const enabledToggle = document.getElementById('webhookEnabledToggle');
+    const evtQuest = document.getElementById('webhookEvtQuest');
+    const evtToken = document.getElementById('webhookEvtToken');
+    const evtRestrict = document.getElementById('webhookEvtRestrict');
+    const evtStream = document.getElementById('webhookEvtStream');
+
+    if (enabledToggle) enabledToggle.checked = Boolean(cfg.enabled);
+    if (evtQuest) evtQuest.checked = cfg.events?.questCompleted !== false;
+    if (evtToken) evtToken.checked = cfg.events?.tokenExpired !== false;
+    if (evtRestrict) evtRestrict.checked = cfg.events?.questRestricted !== false;
+    if (evtStream) evtStream.checked = cfg.events?.streamAlert !== false;
+    if (preview) preview.textContent = cfg.hasWebhook ? (cfg.maskedUrl || 'Đã mã hóa AES') : 'Chưa lưu';
+
+    if (badge) {
+      if (cfg.hasWebhook && cfg.enabled) {
+        badge.className = 'text-[11px] font-mono px-2.5 py-1 bg-[#05ffa1]/15 text-[#05ffa1] border border-[#05ffa1]/45 shrink-0';
+        badge.textContent = 'Đang bật 24/7';
+      } else if (cfg.hasWebhook) {
+        badge.className = 'text-[11px] font-mono px-2.5 py-1 bg-[#fcee0a]/15 text-[#fcee0a] border border-[#fcee0a]/45 shrink-0';
+        badge.textContent = 'Đã lưu (Đang tắt)';
+      } else {
+        badge.className = 'text-[11px] font-mono px-2.5 py-1 bg-[#161f33] text-[#8ea0be] border border-[#00f0ff]/30 shrink-0';
+        badge.textContent = 'Chưa cấu hình';
+      }
+    }
+  }
+
+  async saveNotificationsConfig() {
+    const urlInput = document.getElementById('webhookUrlInput');
+    const rawUrl = urlInput ? urlInput.value.trim() : '';
+    const enabled = Boolean(document.getElementById('webhookEnabledToggle')?.checked);
+    const events = {
+      questCompleted: Boolean(document.getElementById('webhookEvtQuest')?.checked),
+      tokenExpired: Boolean(document.getElementById('webhookEvtToken')?.checked),
+      questRestricted: Boolean(document.getElementById('webhookEvtRestrict')?.checked),
+      streamAlert: Boolean(document.getElementById('webhookEvtStream')?.checked),
+    };
+
+    try {
+      const payload = { enabled, events };
+      if (rawUrl) payload.webhookUrl = rawUrl;
+      const res = await fetch('/api/notifications/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        return this.showToast(data.message || 'Lưu Webhook thất bại.', 'error');
+      }
+      if (urlInput) urlInput.value = '';
+      this.updateNotificationsUI(data.config);
+      this.showToast('🔔 Đã lưu & mã hóa Discord Webhook URL!', 'success');
+    } catch (e) {
+      this.showToast(`Lỗi lưu Webhook: ${e.message}`, 'error');
+    }
+  }
+
+  async testWebhookNotification() {
+    const btn = document.getElementById('btnTestWebhook');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/notifications/test', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        return this.showToast(data.message || 'Gửi test thất bại.', 'error');
+      }
+      this.showToast(data.message || 'Đã gửi test Webhook!', 'success');
+    } catch (e) {
+      this.showToast(`Lỗi test Webhook: ${e.message}`, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async clearWebhookNotification() {
+    try {
+      const res = await fetch('/api/notifications/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clearWebhook: true, enabled: false }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        const urlInput = document.getElementById('webhookUrlInput');
+        if (urlInput) urlInput.value = '';
+        this.updateNotificationsUI(data.config);
+        this.showToast('🗑️ Đã xóa Discord Webhook khỏi tài khoản.', 'info');
+      }
+    } catch (e) {
+      this.showToast(`Lỗi xóa Webhook: ${e.message}`, 'error');
+    }
   }
 
   // --- TOKEN MODAL ---
@@ -3835,11 +4148,13 @@ class App {
       if (targetTab === 'tab-quests') {
         this.renderAccountsVault();
         this.loadQuests();
+        this.loadQuestAutopilot();
       }
       if (targetTab === 'tab-friends') this.loadFriends();
       if (targetTab === 'tab-servers') this.loadServers();
       if (targetTab === 'tab-security') {
         this.renderAccountsVault();
+        this.loadNotificationsConfig();
         this.loadSessions();
         this.loadOAuth();
       }
@@ -4052,11 +4367,33 @@ class App {
       document.querySelectorAll('.server-checkbox').forEach(cb => { cb.checked = e.target.checked; });
     });
 
+    // Quest Autopilot Controls
+    document.getElementById('btnSaveQuestAutopilot')?.addEventListener('click', () => this.saveQuestAutopilot());
+    document.getElementById('btnRunAutopilotScanNow')?.addEventListener('click', () => this.runAutopilotScanNow());
+    document.getElementById('questAutopilotEnabledToggle')?.addEventListener('change', () => {
+      this.updateQuestAutopilotUI({
+        ...(this.questAutopilot || {}),
+        enabled: Boolean(document.getElementById('questAutopilotEnabledToggle')?.checked),
+        intervalMinutes: parseInt(document.getElementById('questAutopilotIntervalSelect')?.value, 10) || 180,
+      }, { preserveControls: true });
+    });
+
+    // Discord Webhook Alerts Controls
+    document.getElementById('btnSaveWebhookConfig')?.addEventListener('click', () => this.saveNotificationsConfig());
+    document.getElementById('btnTestWebhook')?.addEventListener('click', () => this.testWebhookNotification());
+    document.getElementById('btnClearWebhook')?.addEventListener('click', () => this.clearWebhookNotification());
+
     // Security Controls
     document.getElementById('btnRefreshSessions').addEventListener('click', () => this.loadSessions());
     document.getElementById('btnRefreshOAuth').addEventListener('click', () => this.loadOAuth());
 
-    // Terminal Controls
+    // Terminal Controls & Netwatch Module Filters
+    document.querySelectorAll('.log-filter-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.activeLogFilter = btn.dataset.logfilter || 'ALL';
+        this.rerenderLogs();
+      });
+    });
     document.getElementById('btnClearLogs').addEventListener('click', () => this.clearLogs());
     const btnAutoScroll = document.getElementById('btnAutoScroll');
     btnAutoScroll.addEventListener('click', () => {

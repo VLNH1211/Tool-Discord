@@ -162,12 +162,19 @@ class QuestService {
     this.webUserId = webUserId || 'default';
     this.storage = storage || null;
     this.accountVault = accountVault;
+    const _ctorOpts = arguments[0] && typeof arguments[0] === 'object' ? arguments[0] : {};
     this.streamService = streamService;
+    this.webhookService = _ctorOpts.webhookService || null;
     this.onStatusChange = onStatusChange;
     this.onLog = onLog;
     this.apiBase = apiBase || DISCORD_API_BASE;
     this.http = httpClient || axios;
     this.createGateway = createGateway || (() => new DiscordGatewayManager());
+    this._autopilotTimer = null;
+    this._autopilotRunning = false;
+    this._autopilotAccountDelayMs =
+      typeof _ctorOpts.autopilotAccountDelayMs === 'number' ? _ctorOpts.autopilotAccountDelayMs : 1500;
+    this._initAutopilotState(_ctorOpts.initialAutopilotPrefs || {});
 
     // Live Discord desktop build number cache (refreshed lazily when targeting live Discord API)
     this.currentBuildNumber = DEFAULT_DESKTOP_BUILD_NUMBER;
@@ -932,12 +939,28 @@ class QuestService {
   }
 
   async _handleUnauthorizedAccount(account, statusCode, message) {
-    if (statusCode === 401 && this.accountVault && typeof this.accountVault.setTokenHealth === 'function') {
-      try {
-        await this.accountVault.setTokenHealth(account.id, 'expired', {
-          error: `Token hết hạn hoặc bị đổi mật khẩu (${message || '401'})`,
-        });
-      } catch {}
+    if (statusCode === 401) {
+      if (this.accountVault && typeof this.accountVault.setTokenHealth === 'function') {
+        try {
+          await this.accountVault.setTokenHealth(account.id, 'expired', {
+            error: `Token hết hạn hoặc bị đổi mật khẩu (${message || '401'})`,
+          });
+        } catch {}
+      }
+      if (this.webhookService && typeof this.webhookService.notify === 'function') {
+        this.webhookService.notify({
+          eventType: 'tokenExpired',
+          dedupeKey: `token_expired:${account.id || account.userId || account.username}`,
+          cooldownMs: 30 * 60 * 1000,
+          title: `🚨 Discord Token Hết Hạn (@${account.username})`,
+          description: `Tài khoản **@${account.username}** bị từ chối xác thực (\`401 Unauthorized\`). Hãy cập nhật token mới trong Két Tài Khoản.`,
+          color: 0xff0055,
+          fields: [
+            { name: 'Discord User', value: `@${account.username}`, inline: true },
+            { name: 'Lỗi', value: String(message || '401 Unauthorized').slice(0, 180), inline: true },
+          ],
+        }).catch(() => {});
+      }
     }
   }
 
@@ -1106,6 +1129,7 @@ class QuestService {
     });
 
     const isSuspendedNow = Boolean(suspendedUntil && new Date(suspendedUntil).getTime() > Date.now());
+    const isEnrollBlockedNow = Boolean(enrollBlockedUntil && new Date(enrollBlockedUntil).getTime() > Date.now());
     if (isSuspendedNow) {
       if (runner) {
         const st = this.getRunnerStatus(account.id);
@@ -1117,6 +1141,25 @@ class QuestService {
         `🚨 [@${account.username}] Tài khoản đang bị Discord tạm đình chỉ quyền Nhiệm Vụ đến ${new Date(suspendedUntil).toLocaleString('vi-VN')}.`,
         'WARN'
       );
+      if (this.webhookService && typeof this.webhookService.notify === 'function') {
+        this.webhookService.notify({
+          eventType: 'questRestricted',
+          dedupeKey: `quest_suspended:${account.id}:${suspendedUntil}`,
+          cooldownMs: 6 * 60 * 60 * 1000,
+          title: `⚠️ Cảnh Báo Đình Chỉ Quest (@${account.username})`,
+          description: `Discord tạm đình chỉ quyền Nhiệm Vụ của **@${account.username}** đến **${new Date(suspendedUntil).toLocaleString('vi-VN')}**. Tool đã tự động ngắt runner để bảo vệ tài khoản.`,
+          color: 0xffaa00,
+        }).catch(() => {});
+      }
+    } else if (isEnrollBlockedNow && this.webhookService && typeof this.webhookService.notify === 'function') {
+      this.webhookService.notify({
+        eventType: 'questRestricted',
+        dedupeKey: `quest_enroll_blocked:${account.id}:${enrollBlockedUntil}`,
+        cooldownMs: 6 * 60 * 60 * 1000,
+        title: `🛡️ Giới Hạn Đăng Ký Quest (@${account.username})`,
+        description: `Tài khoản **@${account.username}** đang bị giới hạn đăng ký nhiệm vụ mới đến **${new Date(enrollBlockedUntil).toLocaleString('vi-VN')}**.`,
+        color: 0xffaa00,
+      }).catch(() => {});
     }
 
     return { suspendedUntil, enrollBlockedUntil, isSuspendedNow };
@@ -1545,6 +1588,7 @@ class QuestService {
       speedProfiles: Object.values(SPEED_PROFILES),
       focusRunner: focusAccountId ? this.getRunnerStatus(focusAccountId) : null,
       activeAccounts,
+      autopilot: this.getAutopilotStatus(),
     };
   }
 
@@ -1800,10 +1844,35 @@ class QuestService {
       if (!stillHasPending) {
         runner.fullyStoppedAt = Date.now();
         runner.lastCompletedJobAt = 0;
+        const completedJobs = Array.from(runner.jobs.values()).filter((j) => j.status === 'completed');
         this.log(
           `🛑 [@${account.username}] Đã hoàn tất danh sách — Không còn nhiệm vụ nào đang chạy. Đã ngắt sạch kết nối & dừng hoàn toàn 100% (0 tiến trình ngầm).`,
           'INFO'
         );
+        if (completedJobs.length > 0 && this.webhookService && typeof this.webhookService.notify === 'function') {
+          const catalog = this.questCatalogCache.get(account.id) || [];
+          const completedIds = new Set(completedJobs.map((j) => j.questId));
+          const orbsEarned = catalog
+            .filter((q) => completedIds.has(q.id))
+            .reduce((acc, q) => acc + (Number(q.rewardOrbs) || 0), 0);
+          const summaryLines = completedJobs.slice(0, 6).map((j) => `• **${j.questName}**`);
+          if (completedJobs.length > 6) {
+            summaryLines.push(`• ... và ${completedJobs.length - 6} nhiệm vụ khác`);
+          }
+          this.webhookService.notify({
+            eventType: 'questCompleted',
+            dedupeKey: `quest_done:${account.id}:${completedJobs.map((j) => j.questId).sort().join(',')}`,
+            cooldownMs: 30 * 60 * 1000,
+            title: `🏆 Hoàn Thành ${completedJobs.length} Nhiệm Vụ Discord (@${account.username})`,
+            description: `${summaryLines.join('\n')}${runner.autoClaim ? '\n\n🎁 Đã bật tự động nhận thưởng.' : '\n\n👉 Vào Discord > **Khám phá > Nhiệm vụ** để Claim Orbs ngay!'}`,
+            color: 0x00ff9d,
+            fields: [
+              { name: 'Tài khoản', value: `@${account.username}`, inline: true },
+              { name: 'Số nhiệm vụ xong', value: `${completedJobs.length}`, inline: true },
+              { name: 'Tổng Orbs ước tính', value: `${orbsEarned > 0 ? orbsEarned : 0} Orbs`, inline: true },
+            ],
+          }).catch(() => {});
+        }
       }
       this._broadcastUpdate(runner);
     }
@@ -2296,8 +2365,259 @@ class QuestService {
     }
   }
 
+  _normalizeAutopilotInterval(rawMinutes) {
+    const allowed = [60, 180, 360, 720];
+    const num = Number(rawMinutes);
+    return allowed.includes(num) ? num : 180;
+  }
+
+  _initAutopilotState(prefs = {}) {
+    this.autopilot = {
+      enabled: Boolean(prefs?.enabled),
+      intervalMinutes: this._normalizeAutopilotInterval(prefs?.intervalMinutes),
+      speedProfile: SPEED_PROFILES[prefs?.speedProfile] ? prefs.speedProfile : 'safe_human',
+      maxConcurrent: Math.max(1, Math.min(3, parseInt(prefs?.maxConcurrent, 10) || 1)),
+      autoClaim: Boolean(prefs?.autoClaim),
+      lastScanAt: prefs?.lastScanAt || null,
+      nextScanAt: null,
+      lastSummary: prefs?.lastSummary || null,
+      scanning: false,
+    };
+  }
+
+  getAutopilotStatus() {
+    return {
+      enabled: Boolean(this.autopilot.enabled),
+      intervalMinutes: this.autopilot.intervalMinutes,
+      speedProfile: this.autopilot.speedProfile,
+      maxConcurrent: this.autopilot.maxConcurrent,
+      autoClaim: Boolean(this.autopilot.autoClaim),
+      lastScanAt: this.autopilot.lastScanAt || null,
+      nextScanAt: this.autopilot.nextScanAt || null,
+      lastSummary: this.autopilot.lastSummary || null,
+      scanning: Boolean(this.autopilot.scanning),
+      allowedIntervals: [60, 180, 360, 720],
+    };
+  }
+
+  async _persistAutopilotPrefs() {
+    if (!this.storage || !this.webUserId || typeof this.storage.updateUserRuntimePrefs !== 'function') {
+      return;
+    }
+    try {
+      await this.storage.updateUserRuntimePrefs(this.webUserId, {
+        questAutopilot: {
+          enabled: Boolean(this.autopilot.enabled),
+          intervalMinutes: this.autopilot.intervalMinutes,
+          speedProfile: this.autopilot.speedProfile,
+          maxConcurrent: this.autopilot.maxConcurrent,
+          autoClaim: Boolean(this.autopilot.autoClaim),
+          lastScanAt: this.autopilot.lastScanAt || null,
+          lastSummary: this.autopilot.lastSummary || null,
+        },
+      });
+    } catch {}
+  }
+
+  initAutopilotIfEnabled() {
+    if (!this.autopilot.enabled || this._destroyed || this._autopilotTimer) return;
+    this.log(`🤖 Đã kích hoạt Quest Autopilot 24/7 (Chu kỳ ${this.autopilot.intervalMinutes} phút/lần).`, 'INFO');
+    this._scheduleAutopilotTimer({ delayMs: Math.min(45000, this.autopilot.intervalMinutes * 60 * 1000) });
+  }
+
+  _scheduleAutopilotTimer({ delayMs } = {}) {
+    if (this._autopilotTimer) {
+      clearTimeout(this._autopilotTimer);
+      this._autopilotTimer = null;
+    }
+    if (!this.autopilot.enabled || this._destroyed) {
+      this.autopilot.nextScanAt = null;
+      return;
+    }
+    const waitMs = Math.max(50, Number(delayMs) || this.autopilot.intervalMinutes * 60 * 1000);
+    this.autopilot.nextScanAt = new Date(Date.now() + waitMs).toISOString();
+    this._autopilotTimer = setTimeout(async () => {
+      this._autopilotTimer = null;
+      if (this._destroyed || !this.autopilot.enabled) return;
+      try {
+        await this.runAutopilotCycle();
+      } catch {} finally {
+        if (!this._destroyed && this.autopilot.enabled) {
+          this._scheduleAutopilotTimer({ delayMs: this.autopilot.intervalMinutes * 60 * 1000 });
+        }
+      }
+    }, waitMs);
+    if (typeof this._autopilotTimer.unref === 'function') {
+      this._autopilotTimer.unref();
+    }
+  }
+
+  async configureAutopilot(config = {}) {
+    if (config.intervalMinutes !== undefined) {
+      const n = Number(config.intervalMinutes);
+      if (![60, 180, 360, 720].includes(n)) {
+        throw new Error('Chu kỳ Autopilot chỉ chấp nhận: 60, 180, 360 hoặc 720 phút.');
+      }
+      this.autopilot.intervalMinutes = n;
+    }
+    if (config.speedProfile !== undefined) {
+      this.autopilot.speedProfile = SPEED_PROFILES[config.speedProfile] ? config.speedProfile : 'safe_human';
+    }
+    if (config.maxConcurrent !== undefined) {
+      this.autopilot.maxConcurrent = Math.max(1, Math.min(3, parseInt(config.maxConcurrent, 10) || 1));
+    }
+    if (config.autoClaim !== undefined) {
+      this.autopilot.autoClaim = Boolean(config.autoClaim);
+    }
+    if (config.enabled !== undefined) {
+      this.autopilot.enabled = Boolean(config.enabled);
+    }
+
+    if (this.autopilot.enabled) {
+      const quickDelay = config.scanNow ? 200 : this.autopilot.intervalMinutes * 60 * 1000;
+      this._scheduleAutopilotTimer({ delayMs: quickDelay });
+      this.log(
+        `🤖 Quest Autopilot 24/7: BẬT (${this.autopilot.intervalMinutes} phút/lần, Tốc độ: ${SPEED_PROFILES[this.autopilot.speedProfile]?.label || this.autopilot.speedProfile}).`,
+        'SUCCESS'
+      );
+    } else {
+      if (this._autopilotTimer) {
+        clearTimeout(this._autopilotTimer);
+        this._autopilotTimer = null;
+      }
+      this.autopilot.nextScanAt = null;
+      this.log('⏸️ Đã tắt Quest Autopilot 24/7.', 'INFO');
+    }
+
+    await this._persistAutopilotPrefs();
+    if (this.onStatusChange && !this._destroyed) {
+      this.onStatusChange({ accountId: null, overview: this.getOverviewStatus() });
+    }
+    return {
+      success: true,
+      autopilot: this.getAutopilotStatus(),
+    };
+  }
+
+  async runAutopilotCycle() {
+    if (this._destroyed || !this.autopilot.enabled) {
+      return { skipped: true, reason: 'disabled' };
+    }
+    if (this._autopilotRunning) {
+      return { skipped: true, reason: 'already_running' };
+    }
+    this._autopilotRunning = true;
+    this.autopilot.scanning = true;
+    if (this.onStatusChange && !this._destroyed) {
+      this.onStatusChange({ accountId: null, overview: this.getOverviewStatus() });
+    }
+
+    const summary = {
+      scannedAccounts: 0,
+      startedAccounts: 0,
+      queuedJobs: 0,
+      skippedBusy: 0,
+      skippedExpired: 0,
+      skippedRestricted: 0,
+      errors: 0,
+    };
+
+    try {
+      const accounts = this.accountVault ? this.accountVault.getAccounts() : [];
+      this.log(`🤖 [Autopilot] Bắt đầu quét nhiệm vụ mới trên ${accounts.length} tài khoản trong Két...`, 'INFO');
+
+      for (const acc of accounts) {
+        if (this._destroyed || !this.autopilot.enabled) break;
+        summary.scannedAccounts++;
+
+        if (acc.tokenStatus === 'expired') {
+          summary.skippedExpired++;
+          continue;
+        }
+        const st = this.getRunnerStatus(acc.id);
+        if (st.running) {
+          summary.skippedBusy++;
+          continue;
+        }
+
+        const cachedRestrict = this.accountRestrictions.get(acc.id);
+        if (cachedRestrict?.questAccessSuspendedUntil && new Date(cachedRestrict.questAccessSuspendedUntil).getTime() > Date.now()) {
+          summary.skippedRestricted++;
+          continue;
+        }
+
+        try {
+          const fetched = await this.fetchQuestsForAccount(acc.id);
+          if (!fetched?.success) {
+            summary.errors++;
+            continue;
+          }
+
+          const restr = fetched.restrictions || this.accountRestrictions.get(acc.id) || {};
+          const suspended = restr.questAccessSuspendedUntil && new Date(restr.questAccessSuspendedUntil).getTime() > Date.now();
+          if (suspended) {
+            summary.skippedRestricted++;
+            continue;
+          }
+          const enrollBlocked = restr.questEnrollmentBlockedUntil && new Date(restr.questEnrollmentBlockedUntil).getTime() > Date.now();
+
+          const eligible = (fetched.quests || []).filter((q) => {
+            if (q.statusCategory !== 'uncompleted' || !q.supported) return false;
+            if (enrollBlocked && !q.enrolledAt) return false;
+            return true;
+          });
+
+          if (eligible.length > 0) {
+            const started = await this.startQuests(acc.id, {
+              questIds: eligible.map((q) => q.id),
+              speedProfile: this.autopilot.speedProfile,
+              maxConcurrent: this.autopilot.maxConcurrent,
+              autoClaim: this.autopilot.autoClaim,
+            });
+            if (started?.success && Array.isArray(started.queuedIds) && started.queuedIds.length > 0) {
+              summary.startedAccounts++;
+              summary.queuedJobs += started.queuedIds.length;
+              this.log(
+                `🤖 [Autopilot] Đã tự khởi chạy ${started.queuedIds.length} nhiệm vụ mới cho @${acc.username}.`,
+                'SUCCESS'
+              );
+            }
+          }
+        } catch (err) {
+          summary.errors++;
+          this.log(`⚠️ [Autopilot] Bỏ qua @${acc.username}: ${err.message}`, 'WARN');
+        }
+
+        if (this._autopilotAccountDelayMs > 0) {
+          await sleepAbortable(this._autopilotAccountDelayMs, null).catch(() => {});
+        }
+      }
+
+      this.autopilot.lastScanAt = new Date().toISOString();
+      this.autopilot.lastSummary = summary;
+      this.log(
+        `✅ [Autopilot] Quét xong ${summary.scannedAccounts} tài khoản: khởi chạy ${summary.queuedJobs} quest trên ${summary.startedAccounts} acc (Bận: ${summary.skippedBusy}, Giới hạn: ${summary.skippedRestricted}, Hết hạn: ${summary.skippedExpired}).`,
+        'INFO'
+      );
+      await this._persistAutopilotPrefs();
+      return { skipped: false, summary };
+    } finally {
+      this._autopilotRunning = false;
+      this.autopilot.scanning = false;
+      if (this.onStatusChange && !this._destroyed) {
+        this.onStatusChange({ accountId: null, overview: this.getOverviewStatus() });
+      }
+    }
+  }
+
   destroy() {
     this._destroyed = true;
+    if (this._autopilotTimer) {
+      clearTimeout(this._autopilotTimer);
+      this._autopilotTimer = null;
+    }
+    this.autopilot.scanning = false;
+    this.autopilot.nextScanAt = null;
     for (const runner of this.runners.values()) {
       for (const job of runner.jobs.values()) {
         try {
@@ -2324,6 +2644,7 @@ module.exports = {
   SPEED_PROFILES,
   TASK_PRIORITY,
   SUPPORTED_TASK_TYPES,
+  AUTOPILOT_INTERVALS: [60, 180, 360, 720],
   DEFAULT_DESKTOP_BUILD_NUMBER,
   DESKTOP_SUPER_PROPERTIES,
   MOBILE_SUPER_PROPERTIES,

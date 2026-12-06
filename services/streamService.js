@@ -128,8 +128,10 @@ class StreamService {
       daveReady: false,
       daveCanEncrypt: false,
       davePrivacyCode: null,
+      daveStats: null,
       viewerDaveReady: false,
       viewerDavePrivacyCode: null,
+      viewerDaveStats: null,
       rtcEndpoint: null,
       udpPacketsSent: 0,
       videoFramesSent: 0,
@@ -137,6 +139,7 @@ class StreamService {
 
     this.onStatusChange = null;
     this.onLog = null;
+    this.webhookService = null;
   }
 
   // Compatibility getter for callers inspecting .state.running
@@ -176,8 +179,10 @@ class StreamService {
     this.status.daveReady = Boolean(streamStat?.daveReady);
     this.status.daveCanEncrypt = Boolean(streamStat?.daveCanEncrypt);
     this.status.davePrivacyCode = streamStat?.davePrivacyCode || voiceStat?.davePrivacyCode || null;
+    this.status.daveStats = streamStat?.daveStats || null;
     this.status.viewerDaveReady = Boolean(viewerStat?.daveReady);
     this.status.viewerDavePrivacyCode = viewerStat?.davePrivacyCode || null;
+    this.status.viewerDaveStats = viewerStat?.daveStats || null;
     this.status.rtcEndpoint = streamStat?.endpoint || voiceStat?.endpoint || null;
     this.status.udpPacketsSent =
       (streamStat?.udpPacketsSent || 0) +
@@ -423,6 +428,8 @@ class StreamService {
       davePrivacyCode: null,
       viewerDaveReady: false,
       viewerDavePrivacyCode: null,
+      daveStats: null,
+      viewerDaveStats: null,
       rtcEndpoint: null,
       udpPacketsSent: 0,
       videoFramesSent: 0,
@@ -1375,6 +1382,21 @@ class StreamService {
       this.emitStatus();
       this.log(`🔄 Đang tự động đưa nick phụ vào lại phòng (#${this.viewerReconnectAttempts}, lý do: ${reason})...`, 'warn');
 
+      if (this.viewerReconnectAttempts >= 3 && this.webhookService) {
+        this.webhookService.notify({
+          eventType: 'streamAlert',
+          dedupeKey: `stream_viewer_alert:${this.channelId}`,
+          cooldownMs: 900000,
+          title: '📺 CẢNH BÁO NICK PHỤ STREAM MẤT KẾT NỐI',
+          description: `Nick phụ (@${this.viewerUsername || 'khán giả'}) đang thử tự động kết nối lại phòng **${this.channelName || this.channelId}** lần thứ **#${this.viewerReconnectAttempts}**.`,
+          color: 0xffae00,
+          fields: [
+            { name: 'Lý do gần nhất', value: String(reason), inline: true },
+            { name: 'Kênh thoại', value: String(this.channelName || this.channelId), inline: true },
+          ],
+        }).catch(() => {});
+      }
+
       const canReuseClient =
         !forceRelogin &&
         this.viewerReconnectAttempts % 3 !== 0 &&
@@ -1717,6 +1739,8 @@ class StreamService {
       davePrivacyCode: null,
       viewerDaveReady: false,
       viewerDavePrivacyCode: null,
+      daveStats: null,
+      viewerDaveStats: null,
       rtcEndpoint: null,
       udpPacketsSent: 0,
       videoFramesSent: 0,

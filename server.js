@@ -42,7 +42,7 @@ app.use(express.static(path.join(__dirname, 'public'), { etag: false, maxAge: 0 
 app.get('/health', (req, res) => {
   res.json({
     status: 'healthy',
-    version: '5.0.0',
+    version: '5.2.0',
     uptime: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
     storageMode: storage.mode,
@@ -631,12 +631,33 @@ app.post('/api/stream/start', async (req, res) => {
       });
     }
 
+    const rawViewerInput = typeof viewerToken === 'string' ? viewerToken.trim() : '';
+    let viewerAccountId = null;
+    let customViewerToken = null;
     if (viewerToken) {
       const vaultAcc = accountVault.getAccount(viewerToken);
       if (vaultAcc && vaultAcc.token) {
         viewerToken = vaultAcc.token;
+        viewerAccountId = vaultAcc.id;
+      } else if (rawViewerInput) {
+        customViewerToken = rawViewerInput;
       }
     }
+
+    const activeAcc = accountVault.getActiveAccount();
+    const streamerAccMatch = (accountVault.accounts || []).find((a) => a.token === streamerToken) || activeAcc;
+    const streamPersistConfig = {
+      streamerAccountId: streamerAccMatch?.id || null,
+      viewerAccountId,
+      customViewerToken,
+      guildId: guildId || null,
+      channelId,
+      resolution: resolution || 720,
+      fps: fps || 30,
+      mode: mode || 'aead_dave',
+      gameTitle: gameTitle || 'VALORANT',
+      gameId: gameId || '700136079562375258',
+    };
 
     const result = await streamService.startStream({
       streamerToken,
@@ -649,14 +670,28 @@ app.post('/api/stream/start', async (req, res) => {
       gameTitle: gameTitle || 'VALORANT',
       gameId: gameId || '700136079562375258'
     });
+    if (result?.success && req.webUser?.id) {
+      const activeStreamState = {
+        running: true,
+        config: streamPersistConfig,
+        updatedAt: new Date().toISOString(),
+      };
+      req.ctx._runtimePrefs = { ...(req.ctx._runtimePrefs || {}), activeStream: activeStreamState };
+      await storage.updateUserRuntimePrefs(req.webUser.id, { activeStream: activeStreamState }).catch(() => {});
+    }
     res.json(result);
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });
   }
 });
 
-app.post('/api/stream/stop', (req, res) => {
+app.post('/api/stream/stop', async (req, res) => {
   const result = req.ctx.streamService.stopStream();
+  if (req.webUser?.id) {
+    const clearedState = { running: false, config: null, updatedAt: new Date().toISOString() };
+    req.ctx._runtimePrefs = { ...(req.ctx._runtimePrefs || {}), activeStream: clearedState };
+    await storage.updateUserRuntimePrefs(req.webUser.id, { activeStream: clearedState }).catch(() => {});
+  }
   res.json(result);
 });
 
@@ -947,6 +982,76 @@ app.post('/api/quests/vn-direct-sync', async (req, res) => {
       }
     );
     res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+// --- QUEST AUTOPILOT 24/7 & DISCORD WEBHOOK ALERTS ---
+
+app.get('/api/quests/autopilot', (req, res) => {
+  res.json({
+    success: true,
+    autopilot: req.ctx.questService.getAutopilotStatus(),
+  });
+});
+
+app.post('/api/quests/autopilot', async (req, res) => {
+  if (!enforceSameOriginNoStore(req, res)) return;
+  try {
+    const result = await req.ctx.questService.configureAutopilot(req.body || {});
+    req.ctx._runtimePrefs = {
+      ...(req.ctx._runtimePrefs || {}),
+      questAutopilot: result.autopilot,
+    };
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+app.post('/api/quests/autopilot/scan', async (req, res) => {
+  if (!enforceSameOriginNoStore(req, res)) return;
+  try {
+    if (!req.ctx.questService.autopilot?.enabled) {
+      return res.status(400).json({
+        success: false,
+        message: 'Vui lòng bật Quest Autopilot trước khi quét ngay.',
+      });
+    }
+    const result = await req.ctx.questService.runAutopilotCycle();
+    res.json({
+      success: true,
+      ...result,
+      autopilot: req.ctx.questService.getAutopilotStatus(),
+    });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+app.get('/api/notifications/config', (req, res) => {
+  res.json({
+    success: true,
+    config: req.ctx.webhookService.getSafeConfig(),
+  });
+});
+
+app.post('/api/notifications/config', async (req, res) => {
+  if (!enforceSameOriginNoStore(req, res)) return;
+  try {
+    const config = await req.ctx.webhookService.updateConfig(req.body || {});
+    res.json({ success: true, config });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+app.post('/api/notifications/test', async (req, res) => {
+  if (!enforceSameOriginNoStore(req, res)) return;
+  try {
+    await req.ctx.webhookService.sendTest();
+    res.json({ success: true, message: 'Đã gửi tin nhắn test thành công đến Discord Webhook!' });
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });
   }
@@ -1278,7 +1383,7 @@ app.post('/api/admin/restore', requireAdmin, async (req, res) => {
 // --- SERVER STARTUP ---
 
 async function start() {
-  console.log('--- KHỞI ĐỘNG DISCORD ACCOUNT MANAGER & AUTOMATION SUITE v5.0 CYBERPUNK (MULTI-USER) ---');
+  console.log('--- KHỞI ĐỘNG DISCORD ACCOUNT MANAGER & AUTOMATION SUITE v5.2 CYBERPUNK (MULTI-USER) ---');
   await storage.init();
   await authService.bootstrapAdminFromEnv();
   await detectables.init();
@@ -1286,7 +1391,7 @@ async function start() {
 
   app.listen(PORT, () => {
     console.log(`\n================================================================`);
-    console.log(`[DISCORD SUITE v5.0 CYBERPUNK] Multi-User Dashboard: http://localhost:${PORT}`);
+    console.log(`[DISCORD SUITE v5.2 CYBERPUNK] Multi-User Dashboard: http://localhost:${PORT}`);
     console.log(`[STORAGE ENGINE] Mode: ${storage.mode.toUpperCase()}`);
     console.log(`================================================================\n`);
   });

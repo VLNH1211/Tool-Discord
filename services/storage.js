@@ -277,10 +277,70 @@ class StorageService {
       steamConfig,
       playtimeStats: row.playtime_stats ?? row.playtimeStats ?? {},
       settings: row.settings ?? {},
-      runtimePrefs: row.runtime_prefs ?? row.runtimePrefs ?? {},
+      runtimePrefs: this._hydrateRuntimePrefs(row.runtime_prefs ?? row.runtimePrefs ?? {}),
       createdAt: row.created_at ?? row.createdAt,
       lastLoginAt: row.last_login_at ?? row.lastLoginAt ?? null
     };
+  }
+
+  _hydrateRuntimePrefs(rawPrefs) {
+    const prefs = (rawPrefs && typeof rawPrefs === 'object') ? { ...rawPrefs } : {};
+    if (prefs.activeStream && typeof prefs.activeStream === 'object') {
+      const nextStream = { ...prefs.activeStream };
+      if (nextStream.customViewerTokenEnc) {
+        nextStream.customViewerTokenEnc = this.decryptSecret(nextStream.customViewerTokenEnc);
+      }
+      if (nextStream.config && typeof nextStream.config === 'object') {
+        const nextCfg = { ...nextStream.config };
+        const encOrPlain = nextCfg.customViewerTokenEnc || nextCfg.customViewerToken || null;
+        if (encOrPlain) {
+          nextCfg.customViewerToken = this.decryptSecret(encOrPlain);
+        }
+        delete nextCfg.customViewerTokenEnc;
+        nextStream.config = nextCfg;
+      }
+      prefs.activeStream = nextStream;
+    }
+    if (prefs.notifications && typeof prefs.notifications === 'object') {
+      const nextNotif = { ...prefs.notifications };
+      const encOrPlain = nextNotif.webhookUrlEnc || nextNotif.webhookUrl || null;
+      nextNotif.webhookUrlEnc = encOrPlain ? this.decryptSecret(encOrPlain) : null;
+      delete nextNotif.webhookUrl;
+      prefs.notifications = nextNotif;
+    }
+    return prefs;
+  }
+
+  _serializeRuntimePrefs(rawPrefs) {
+    const prefs = (rawPrefs && typeof rawPrefs === 'object') ? { ...rawPrefs } : {};
+    if (prefs.activeStream && typeof prefs.activeStream === 'object') {
+      const nextStream = { ...prefs.activeStream };
+      if (nextStream.customViewerToken !== undefined || nextStream.customViewerTokenEnc !== undefined) {
+        const rawCustomTok = nextStream.customViewerTokenEnc || nextStream.customViewerToken || null;
+        delete nextStream.customViewerToken;
+        nextStream.customViewerTokenEnc = rawCustomTok ? this.encryptSecret(String(rawCustomTok)) : null;
+      }
+      if (nextStream.config && typeof nextStream.config === 'object') {
+        const nextCfg = { ...nextStream.config };
+        const rawCfgTok = nextCfg.customViewerToken || nextCfg.customViewerTokenEnc || null;
+        delete nextCfg.customViewerToken;
+        if (rawCfgTok) {
+          nextCfg.customViewerTokenEnc = this.encryptSecret(String(rawCfgTok));
+        } else {
+          nextCfg.customViewerTokenEnc = null;
+        }
+        nextStream.config = nextCfg;
+      }
+      prefs.activeStream = nextStream;
+    }
+    if (prefs.notifications && typeof prefs.notifications === 'object') {
+      const nextNotif = { ...prefs.notifications };
+      const rawWebhook = nextNotif.webhookUrl || nextNotif.webhookUrlEnc || null;
+      delete nextNotif.webhookUrl;
+      nextNotif.webhookUrlEnc = rawWebhook ? this.encryptSecret(String(rawWebhook)) : null;
+      prefs.notifications = nextNotif;
+    }
+    return prefs;
   }
 
   _serializeDiscordAccounts(accounts) {
@@ -459,6 +519,7 @@ class StorageService {
     const serializedDiscord = this._serializeDiscordAccounts(merged.discordAccounts);
     const serializedSteamAcc = this._serializeSteamAccounts(merged.steamAccounts);
     const serializedSteamCfg = this._serializeSteamConfig(merged.steamConfig);
+    const serializedRuntimePrefs = this._serializeRuntimePrefs(merged.runtimePrefs);
 
     if (this.mode === 'postgres') {
       await this.pool.query(
@@ -490,7 +551,7 @@ class StorageService {
           JSON.stringify(serializedSteamCfg),
           JSON.stringify(merged.playtimeStats || {}),
           JSON.stringify(merged.settings || {}),
-          JSON.stringify(merged.runtimePrefs || {}),
+          JSON.stringify(serializedRuntimePrefs),
           merged.lastLoginAt || null
         ]
       );
@@ -511,7 +572,7 @@ class StorageService {
           steam_config: serializedSteamCfg,
           playtime_stats: merged.playtimeStats || {},
           settings: merged.settings || {},
-          runtime_prefs: merged.runtimePrefs || {},
+          runtime_prefs: serializedRuntimePrefs,
           created_at: merged.createdAt,
           last_login_at: merged.lastLoginAt || null
         };

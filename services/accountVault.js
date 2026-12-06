@@ -1,9 +1,10 @@
 const { v4: uuidv4 } = require('uuid');
 
 class AccountVault {
-  constructor({ webUserId, storage, initialAccounts = [], activeAccountId = null }) {
+  constructor({ webUserId, storage, initialAccounts = [], activeAccountId = null, onTokenHealthChange = null }) {
     this.webUserId = webUserId;
     this.storage = storage;
+    this.onTokenHealthChange = typeof onTokenHealthChange === 'function' ? onTokenHealthChange : null;
     this.accounts = Array.isArray(initialAccounts) ? initialAccounts.map(a => ({ ...a })) : [];
     this.activeAccountId = activeAccountId || null;
     this._saveQueue = Promise.resolve();
@@ -84,6 +85,11 @@ class AccountVault {
     }
 
     await this.save();
+    if (typeof this.onTokenHealthChange === 'function') {
+      try {
+        this.onTokenHealthChange(acc, status, error);
+      } catch {}
+    }
     return this.getAccounts().find(a => a.id === id) || null;
   }
 
