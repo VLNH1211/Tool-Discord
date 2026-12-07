@@ -2348,6 +2348,79 @@ class App {
     }
   }
 
+  async checkpointStreamNow() {
+    const btn = document.getElementById('btnStreamCheckpoint');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ Đang chốt...';
+    }
+    try {
+      const res = await fetch('/api/stream/checkpoint', { method: 'POST' });
+      const data = await res.json();
+      if (data.success) {
+        this.showToast(`✅ Đã chốt phiên #${data.checkpointsCount || 1} (${data.flushedSeconds || 0}s) lên Discord!`, 'success');
+        if (data.status) this.updateStreamUI(data.status);
+      } else {
+        this.showToast(data.message || 'Chưa thể chốt phiên Stream lúc này.', 'warn');
+      }
+    } catch (e) {
+      this.showToast(`Lỗi: ${e.message}`, 'error');
+    } finally {
+      if (btn) {
+        btn.textContent = '↻ Chốt Phiên Ngay';
+      }
+    }
+  }
+
+  async checkStreamBadgeNow() {
+    const btn = document.getElementById('btnCheckStreamBadge');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ Đang kiểm tra...';
+    }
+    try {
+      const res = await fetch('/api/stream/badge-check');
+      const data = await res.json();
+      const statusEl = document.getElementById('streamProfileBadgeStatusText');
+      if (!data.success) {
+        this.showToast(data.message || 'Không thể kiểm tra Profile Discord.', 'error');
+        return;
+      }
+      if (!data.analyticsEnabled) {
+        this.showToast(
+          '⚠️ CẢNH BÁO: Acc đang TẮT "Use data to personalize my Discord experience" trong Discord Data & Privacy -> Discord KHÔNG ghi nhận giờ Stream!',
+          'error'
+        );
+      } else if (data.hasStreamingBadge && data.matchedBadge) {
+        const tierName = data.matchedBadge.tier?.name || 'Active';
+        const tierAt = data.matchedBadge.tier?.at || 1;
+        this.showToast(`🏆 ĐÃ CÓ huy hiệu Stream: ${tierName} (${tierAt}h+)!`, 'success');
+      } else {
+        this.showToast(
+          '✓ Data & Privacy đã BẬT! Profile chưa hiện huy hiệu (nếu vừa chốt phiên, chờ Discord xử lý lô 2–24h).',
+          'info'
+        );
+      }
+      if (statusEl) {
+        if (data.hasStreamingBadge && data.matchedBadge) {
+          const t = data.matchedBadge.tier;
+          statusEl.className = 'text-[11px] text-[#05ffa1] font-mono text-right font-bold';
+          statusEl.textContent = `🏆 ${t?.name || 'Stream'} (${t?.at || 1}h+)`;
+        } else {
+          statusEl.className = 'text-[11px] text-[#ffae00] font-mono text-right';
+          statusEl.textContent = data.analyticsEnabled ? 'Chờ Discord duyệt lô' : 'Bị chặn (Privacy TẮT)';
+        }
+      }
+    } catch (e) {
+      this.showToast(`Lỗi kiểm tra huy hiệu: ${e.message}`, 'error');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '🔍 Check Huy Hiệu';
+      }
+    }
+  }
+
   updateStreamUI(status) {
     if (!status) return;
 
@@ -2455,6 +2528,59 @@ class App {
         daveDiagEl.className = 'text-[11px] text-[#94a3b8] font-mono text-right';
         daveDiagEl.textContent = '--';
       }
+    }
+
+    const scienceEl = document.getElementById('streamScienceStatusText');
+    if (scienceEl) {
+      if (status.analyticsEnabled === false) {
+        scienceEl.className = 'text-[11px] text-[#ff5c6c] font-mono text-right font-bold';
+        scienceEl.textContent = '⚠️ Privacy TẮT (ko tính giờ)';
+      } else if (status.running) {
+        const pv = status.streamPreviewUploaded ? 'Preview OK' : 'Chờ Preview';
+        const scOk = status.lastScienceOk === true ? `${status.scienceEventsSent || 0} sk (204)` : (status.analyticsEnabled ? 'Đang gửi...' : 'Kiểm tra...');
+        scienceEl.className = `text-[11px] font-mono text-right ${status.lastScienceOk ? 'text-[#05ffa1]' : 'text-[#ffae00]'}`;
+        scienceEl.textContent = `${scOk} • ${pv}`;
+      } else {
+        scienceEl.className = 'text-[11px] text-[#94a3b8] font-mono text-right';
+        scienceEl.textContent = '--';
+      }
+    }
+
+    const cpEl = document.getElementById('streamCheckpointStatusText');
+    if (cpEl) {
+      if (status.running && status.nextCheckpointAt) {
+        const remSec = Math.max(0, Math.floor((status.nextCheckpointAt - Date.now()) / 1000));
+        const m = String(Math.floor(remSec / 60)).padStart(2, '0');
+        const s = String(remSec % 60).padStart(2, '0');
+        cpEl.className = 'text-[11px] text-[#05ffa1] font-mono text-right';
+        cpEl.textContent = `Đã chốt: ${status.streamCheckpointsCount || 0} • Còn ${m}:${s}`;
+      } else if (status.running) {
+        cpEl.className = 'text-[11px] text-[#ffae00] font-mono text-right';
+        cpEl.textContent = `Đã chốt: ${status.streamCheckpointsCount || 0}`;
+      } else {
+        cpEl.className = 'text-[11px] text-[#94a3b8] font-mono text-right';
+        cpEl.textContent = '--';
+      }
+    }
+
+    const badgeStatusEl = document.getElementById('streamProfileBadgeStatusText');
+    if (badgeStatusEl && status.profileStreamingBadge !== undefined) {
+      if (status.profileStreamingBadge) {
+        const t = status.profileStreamingBadge.tier;
+        badgeStatusEl.className = 'text-[11px] text-[#05ffa1] font-mono text-right font-bold';
+        badgeStatusEl.textContent = `🏆 ${t?.name || 'Stream'} (${t?.at || 1}h+)`;
+      } else if (status.analyticsEnabled === false) {
+        badgeStatusEl.className = 'text-[11px] text-[#ff5c6c] font-mono text-right';
+        badgeStatusEl.textContent = 'Bị chặn (Privacy TẮT)';
+      } else if (status.badgeLastCheckedAt) {
+        badgeStatusEl.className = 'text-[11px] text-[#ffae00] font-mono text-right';
+        badgeStatusEl.textContent = 'Chờ Discord duyệt lô';
+      }
+    }
+
+    const btnCp = document.getElementById('btnStreamCheckpoint');
+    if (btnCp && btnCp.textContent !== '⏳ Đang chốt...') {
+      btnCp.disabled = !(status.running && status.rtcConnected);
     }
 
     if (streamerIndicator) {
@@ -4302,6 +4428,8 @@ class App {
     document.getElementById('btnStopStream')?.addEventListener('click', () => this.stopStream());
     document.getElementById('btnUpdateStreamPresence')?.addEventListener('click', () => this.updateStreamPresence());
     document.getElementById('btnEnsureSpectating')?.addEventListener('click', () => this.ensureSpectating());
+    document.getElementById('btnStreamCheckpoint')?.addEventListener('click', () => this.checkpointStreamNow());
+    document.getElementById('btnCheckStreamBadge')?.addEventListener('click', () => this.checkStreamBadgeNow());
 
     // Quests Controls (independent account selection, never mutates Main Account)
     document.getElementById('questAccountSelect')?.addEventListener('change', async (e) => {

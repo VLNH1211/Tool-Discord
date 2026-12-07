@@ -4,21 +4,31 @@ const { v4: uuidv4 } = require('uuid');
 
 const DISCORD_API_BASE = 'https://discord.com/api/v9';
 
-// Default desktop client properties encoded as Base64 for X-Super-Properties
+const CLIENT_LAUNCH_ID = uuidv4();
+const LAUNCH_SIGNATURE = uuidv4();
+const HEARTBEAT_SESSION_ID = uuidv4();
+
+// Desktop client properties encoded as Base64 for X-Super-Properties (matching Discord Stable Desktop)
 const DEFAULT_SUPER_PROPERTIES = {
   os: 'Windows',
   browser: 'Discord Client',
   release_channel: 'stable',
-  client_version: '1.0.9168',
-  os_version: '10.0.19045',
+  client_version: '1.0.9253',
+  os_version: '10.0.26200',
   os_arch: 'x64',
   app_arch: 'x64',
   system_locale: 'en-US',
-  browser_user_agent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/1.0.9168 Chrome/128.0.6613.186 Electron/32.2.2 Safari/537.36',
-  browser_version: '32.2.2',
-  client_build_number: 339246,
-  native_build_number: null,
-  client_event_source: null
+  has_client_mods: false,
+  browser_user_agent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/1.0.9253 Chrome/148.0.7778.280 Electron/42.7.1 Safari/537.36',
+  browser_version: '42.7.1',
+  os_sdk_version: '26200',
+  client_build_number: 594031,
+  native_build_number: 88414,
+  client_event_source: null,
+  client_app_state: 'focused',
+  client_launch_id: CLIENT_LAUNCH_ID,
+  launch_signature: LAUNCH_SIGNATURE,
+  client_heartbeat_session_id: HEARTBEAT_SESSION_ID
 };
 
 const SUPER_PROPERTIES_B64 = Buffer.from(JSON.stringify(DEFAULT_SUPER_PROPERTIES)).toString('base64');
@@ -27,6 +37,7 @@ class DiscordClient {
   constructor() {
     this.superPropertiesB64 = SUPER_PROPERTIES_B64;
     this.userAgent = DEFAULT_SUPER_PROPERTIES.browser_user_agent;
+    this.scienceSequence = 0;
   }
 
   getHeaders(userToken) {
@@ -90,14 +101,30 @@ class DiscordClient {
       throw new Error('Analytics token is missing. Please refresh your profile first.');
     }
 
+    const enrichedEvents = (Array.isArray(events) ? events : []).map((ev) => ({
+      type: ev.type,
+      properties: {
+        client_heartbeat_session_id: HEARTBEAT_SESSION_ID,
+        launch_signature: LAUNCH_SIGNATURE,
+        client_launch_id: CLIENT_LAUNCH_ID,
+        event_sequence_number: ++this.scienceSequence,
+        client_app_state: 'focused',
+        ...(ev.properties || {})
+      }
+    }));
+
     const payload = {
       token: analyticsToken,
-      events: events
+      events: enrichedEvents
     };
 
     try {
       const response = await axios.post(`${DISCORD_API_BASE}/science`, payload, {
-        headers: this.getHeaders(userToken),
+        headers: {
+          ...this.getHeaders(userToken),
+          Origin: 'https://discord.com',
+          Referer: 'https://discord.com/channels/@me'
+        },
         timeout: 12000
       });
 
@@ -801,6 +828,8 @@ class DiscordClient {
   /**
    * Build Discord Desktop Go Live / Science lifecycle telemetry events
    * ('started' | 'heartbeat' | 'ended')
+   * Matches Discord Desktop & Vencord isBadgeEvent filter:
+   * context === 'stream' && participant_type !== 'receiver'
    */
   createStreamScienceEvents(phase, ctx = {}) {
     const now = Date.now();
@@ -811,12 +840,24 @@ class DiscordClient {
     const rtcConnectionId = ctx.rtcConnectionId || null;
     const applicationId = ctx.applicationId ? String(ctx.applicationId) : null;
     const gameTitle = ctx.gameTitle || null;
+    const durationSec = Math.max(0, Math.floor(Number(ctx.durationSeconds) || 0));
+    const durationMs = Math.max(
+      0,
+      Math.round(Number(ctx.durationMs) || durationSec * 1000)
+    );
 
     const base = {
       client_track_timestamp: now,
       client_send_timestamp: now,
+      client_heartbeat_session_id: HEARTBEAT_SESSION_ID,
+      launch_signature: LAUNCH_SIGNATURE,
+      client_launch_id: CLIENT_LAUNCH_ID,
+      client_app_state: 'focused',
+      context: 'stream',
+      participant_type: 'sender',
       guild_id: guildId,
       channel_id: channelId,
+      channel_type: 2,
       stream_key: streamKey,
       media_session_id: mediaSessionId,
       rtc_connection_id: rtcConnectionId,
@@ -828,6 +869,8 @@ class DiscordClient {
       resolution: Number(ctx.resolution) || 720,
       frame_rate: Number(ctx.frameRate) || 30,
       audio_enabled: true,
+      sound: true,
+      preview_disabled: false,
       num_viewers: Math.max(0, Number(ctx.numViewers) || 0),
       max_viewers: Math.max(0, Number(ctx.maxViewers) || 0)
     };
@@ -839,11 +882,17 @@ class DiscordClient {
           properties: {
             client_track_timestamp: now - 250,
             client_send_timestamp: now,
+            client_heartbeat_session_id: HEARTBEAT_SESSION_ID,
+            launch_signature: LAUNCH_SIGNATURE,
+            client_launch_id: CLIENT_LAUNCH_ID,
+            client_app_state: 'focused',
             guild_id: guildId,
             channel_id: channelId,
+            channel_type: 2,
             media_session_id: ctx.voiceMediaSessionId || mediaSessionId,
             rtc_connection_id: ctx.voiceRtcConnectionId || rtcConnectionId,
             context: 'stream',
+            participant_type: 'sender',
             stream_key: streamKey
           }
         },
@@ -860,7 +909,9 @@ class DiscordClient {
           type: 'video_stream_heartbeat',
           properties: {
             ...base,
-            duration: Math.max(0, Math.floor(Number(ctx.durationSeconds) || 0))
+            duration: durationSec,
+            duration_ms: durationMs,
+            total_duration_ms: durationMs
           }
         }
       ];
@@ -872,7 +923,8 @@ class DiscordClient {
           type: 'video_stream_ended',
           properties: {
             ...base,
-            duration: Math.max(0, Math.floor(Number(ctx.durationSeconds) || 0)),
+            duration: durationSec,
+            duration_ms: durationMs,
             exit_reason: ctx.exitReason || 'user_closed'
           }
         }
@@ -880,6 +932,118 @@ class DiscordClient {
     }
 
     return [];
+  }
+
+  /**
+   * Inspect Streamer account's Data & Privacy personalization state (analytics_token)
+   * and current Streaming badge tier from Discord profile / badge directory.
+   */
+  async getStreamingBadgeStatus(userToken, explicitUserId = null) {
+    if (!userToken) {
+      return { success: false, message: 'Missing Discord token' };
+    }
+
+    const meRes = await this.getCurrentUser(userToken);
+    if (!meRes?.success || !meRes.data) {
+      return {
+        success: false,
+        status: meRes?.status || null,
+        message: meRes?.message || 'Could not fetch current Discord user'
+      };
+    }
+
+    const userId = String(explicitUserId || meRes.data.id || '');
+    const analyticsEnabled = Boolean(meRes.data.analytics_token);
+    const headers = this.getHeaders(userToken);
+
+    const [profileRes, dirRes] = await Promise.allSettled([
+      axios.get(
+        `${DISCORD_API_BASE}/users/${userId}/profile?with_mutual_guilds=false&with_mutual_friends_count=false`,
+        { headers, timeout: 10000 }
+      ),
+      axios.get(`${DISCORD_API_BASE}/users/@me/badges`, { headers, timeout: 10000 })
+    ]);
+
+    const streamTiers = [
+      { level: 1, name: 'Newcomer', at: 1 },
+      { level: 2, name: 'Fledgling', at: 5 },
+      { level: 3, name: 'Breakout', at: 20 },
+      { level: 4, name: 'Standout', at: 75 },
+      { level: 5, name: 'Trendsetter', at: 150 },
+      { level: 6, name: 'Headliner', at: 300 },
+      { level: 7, name: 'Star', at: 500 },
+      { level: 8, name: 'Sensation', at: 1000 },
+      { level: 9, name: 'Visionary', at: 2000 },
+      { level: 10, name: 'Phenomenon', at: 5000 }
+    ];
+
+    const profileBadges =
+      profileRes.status === 'fulfilled' && Array.isArray(profileRes.value?.data?.badges)
+        ? profileRes.value.data.badges
+        : [];
+    const dirBody = dirRes.status === 'fulfilled' ? dirRes.value?.data : null;
+    const dirList = Array.isArray(dirBody)
+      ? dirBody
+      : Array.isArray(dirBody?.badges)
+        ? dirBody.badges
+        : Array.isArray(dirBody?.directory_badges)
+          ? dirBody.directory_badges
+          : [];
+
+    let matchedBadge = null;
+    for (const b of profileBadges) {
+      const id = String(b?.id || '').toLowerCase();
+      const desc = String(b?.description || '').toLowerCase();
+      const isStream =
+        id.includes('stream') ||
+        id.includes('golive') ||
+        id.includes('go_live') ||
+        (desc.includes('stream') && !desc.includes('booster'));
+      if (isStream) {
+        matchedBadge = {
+          id: b.id,
+          description: b.description || '',
+          icon: b.icon || null
+        };
+        for (let i = streamTiers.length - 1; i >= 0; i--) {
+          const t = streamTiers[i];
+          if (
+            id.includes(t.name.toLowerCase()) ||
+            desc.includes(t.name.toLowerCase()) ||
+            desc.includes(`${t.at} hour`) ||
+            id.includes(`tier_${t.level}`) ||
+            id.includes(`lvl${t.level}`)
+          ) {
+            matchedBadge.tier = t;
+            break;
+          }
+        }
+        if (!matchedBadge.tier) matchedBadge.tier = streamTiers[0];
+        break;
+      }
+    }
+
+    let directoryStreaming = null;
+    for (const entry of dirList) {
+      const bid = String(entry?.badge_id || entry?.id || '').toLowerCase();
+      const name = String(entry?.name || entry?.title || '').toLowerCase();
+      if (bid.includes('stream') || name.includes('stream')) {
+        directoryStreaming = entry;
+        break;
+      }
+    }
+
+    return {
+      success: true,
+      userId,
+      username: meRes.data.username || null,
+      analyticsEnabled,
+      hasStreamingBadge: Boolean(matchedBadge),
+      matchedBadge,
+      directoryStreaming,
+      profileBadgesCount: profileBadges.length,
+      checkedAt: Date.now()
+    };
   }
 }
 

@@ -46,6 +46,11 @@ async function testDomParityAndUiFormatting() {
   // 3. Verify all new Suite v5.2 DOM IDs & filter pills exist
   const requiredV52Ids = [
     'streamDaveDiagText',
+    'streamScienceStatusText',
+    'streamCheckpointStatusText',
+    'streamProfileBadgeStatusText',
+    'btnStreamCheckpoint',
+    'btnCheckStreamBadge',
     'webhookUrlInput',
     'webhookStatusBadge',
     'webhookMaskedPreview',
@@ -630,6 +635,25 @@ async function testHttpRoutesInMemoryServer() {
     assert.strictEqual(getStoredUser().runtime_prefs.activeStream.running, false);
     assert.strictEqual(getStoredUser().runtime_prefs.activeStream.config, null);
 
+    // 5b. Stream /checkpoint and /badge-check routes
+    let cpCalled = null;
+    ctx.streamService.performStreamCheckpoint = async (opts) => {
+      cpCalled = opts;
+      return { success: true, checkpointsCount: 1, flushedSeconds: 7200 };
+    };
+    const cpRes = await axios.post(`${baseUrl}/api/stream/checkpoint`, {}, { headers: authHeaders });
+    assert.strictEqual(cpRes.data.success, true);
+    assert.strictEqual(cpCalled?.reason, 'manual');
+
+    ctx.streamService.checkBadgeAndPrivacyStatus = async () => ({
+      success: true,
+      analyticsEnabled: true,
+      hasStreamingBadge: false,
+    });
+    const badgeRes = await axios.get(`${baseUrl}/api/stream/badge-check`, { headers: authHeaders });
+    assert.strictEqual(badgeRes.data.success, true);
+    assert.strictEqual(badgeRes.data.analyticsEnabled, true);
+
     // 6. Boot auto-restore for non-admin user with activeStream.running + questAutopilot.enabled
     const StreamService = require('../services/streamService');
     const origStartStream = StreamService.prototype.startStream;
@@ -949,14 +973,22 @@ async function testStreamScienceAndPreviewTelemetry() {
   assert.strictEqual(startedEvents.length, 2);
   assert.strictEqual(startedEvents[0].type, 'media_session_joined');
   assert.strictEqual(startedEvents[0].properties.media_session_id, 'ms_voice_1');
+  assert.strictEqual(startedEvents[0].properties.context, 'stream');
+  assert.strictEqual(startedEvents[0].properties.participant_type, 'sender');
   assert.strictEqual(startedEvents[1].type, 'video_stream_started');
+  assert.strictEqual(startedEvents[1].properties.context, 'stream');
+  assert.strictEqual(startedEvents[1].properties.participant_type, 'sender');
+  assert.strictEqual(startedEvents[1].properties.channel_type, 2);
   assert.strictEqual(startedEvents[1].properties.stream_key, baseCtx.streamKey);
   assert.strictEqual(startedEvents[1].properties.num_viewers, 1);
 
   const hbEvents = realDiscordClient.createStreamScienceEvents('heartbeat', baseCtx);
   assert.strictEqual(hbEvents.length, 1);
   assert.strictEqual(hbEvents[0].type, 'video_stream_heartbeat');
+  assert.strictEqual(hbEvents[0].properties.context, 'stream');
+  assert.strictEqual(hbEvents[0].properties.participant_type, 'sender');
   assert.strictEqual(hbEvents[0].properties.duration, 3650);
+  assert.strictEqual(hbEvents[0].properties.duration_ms, 3650000);
   assert.strictEqual(hbEvents[0].properties.max_viewers, 2);
 
   const endedEvents = realDiscordClient.createStreamScienceEvents('ended', {
@@ -965,8 +997,11 @@ async function testStreamScienceAndPreviewTelemetry() {
   });
   assert.strictEqual(endedEvents.length, 1);
   assert.strictEqual(endedEvents[0].type, 'video_stream_ended');
+  assert.strictEqual(endedEvents[0].properties.context, 'stream');
+  assert.strictEqual(endedEvents[0].properties.participant_type, 'sender');
   assert.strictEqual(endedEvents[0].properties.exit_reason, 'user_closed');
   assert.strictEqual(endedEvents[0].properties.duration, 3650);
+  assert.strictEqual(endedEvents[0].properties.duration_ms, 3650000);
 
   // 2. Integrated StreamService lifecycle with mocked discordClient
   const previewCalls = [];
@@ -1013,6 +1048,7 @@ async function testStreamScienceAndPreviewTelemetry() {
   };
 
   await stream._initStreamScienceAndPreview();
+  assert.strictEqual(stream.analyticsEnabled, true);
   assert.strictEqual(stream.streamPreviewUploaded, true, 'Preview JPEG must be marked uploaded');
   assert.strictEqual(previewCalls.length, 1);
   assert(previewCalls[0].thumbnailDataUri.startsWith('data:image/jpeg;base64,/9j/'), 'Preview payload must be valid JPEG Data URI');
@@ -1022,6 +1058,21 @@ async function testStreamScienceAndPreviewTelemetry() {
     ['media_session_joined', 'video_stream_started']
   );
   assert(stream.scienceHeartbeatTimer, 'scienceHeartbeatTimer must be scheduled');
+  assert(stream.checkpointTimer, 'checkpointTimer must be scheduled');
+
+  const broadcasts = [];
+  stream.streamerClient = {
+    user: { id: '999' },
+    ws: { status: 0, broadcast: (pkt) => broadcasts.push({ who: 'streamer', pkt }) },
+    removeAllListeners() {},
+    destroy() {},
+  };
+
+  // Auto 2h checkpoint skips cleanly when 0 viewers
+  const skippedCp = await stream.performStreamCheckpoint({ reason: 'auto_2h' });
+  assert.strictEqual(skippedCp.skipped, true);
+  assert.strictEqual(skippedCp.reason, 'no_viewers');
+  assert(stream.checkpointTimer, 'Skipped checkpoint must reschedule timer');
 
   // Viewer joins -> updates maxViewers & triggers immediate heartbeat with num_viewers >= 1
   stream._updateWatchersFromList(['200000000000000002']);
@@ -1032,12 +1083,50 @@ async function testStreamScienceAndPreviewTelemetry() {
     'Joining viewer must immediately dispatch video_stream_heartbeat with num_viewers >= 1'
   );
 
-  // stopStream remains synchronous and dispatches video_stream_ended + clears heartbeat timer
+  // Automatic/manual checkpoint flushes video_stream_ended + op:19 STREAM_DELETE + relaunches cleanly without resetting startTime or viewerReconnectAttempts
+  const origStartTime = stream.startTime;
+  stream.checkpointGapMs = 10;
+  stream.viewerToken = 'vtok_cp';
+  stream.viewerClient = {
+    user: { id: '200000000000000002' },
+    ws: { status: 0, broadcast: (pkt) => broadcasts.push({ who: 'viewer', pkt }) },
+    removeAllListeners() {},
+    destroy() {},
+  };
+  stream.viewerVoiceRtc = { ready: true, getStatus: () => ({ ready: true }), destroy() {} };
+  let relaunched = 0;
+  let rewatched = 0;
+  stream._launchGoLiveAndConnectRtc = async ({ isCheckpoint }) => {
+    assert.strictEqual(isCheckpoint, true);
+    relaunched++;
+    stream.streamSegmentStartTime = Date.now();
+    await stream._initStreamScienceAndPreview({ isCheckpoint: true });
+  };
+  stream._connectViewerStreamOnly = async () => {
+    rewatched++;
+  };
+
+  const cpDone = await stream.performStreamCheckpoint({ reason: 'auto_2h' });
+  assert.strictEqual(cpDone.success, true);
+  assert.strictEqual(stream.streamCheckpointsCount, 1);
+  assert.strictEqual(relaunched, 1);
+  assert.strictEqual(rewatched, 1);
+  assert.strictEqual(stream.startTime, origStartTime, 'Checkpoint must preserve cumulative uptime startTime');
+  assert.strictEqual(stream.viewerReconnectAttempts, 0, 'Checkpoint must not inflate viewerReconnectAttempts');
+  assert(broadcasts.some((b) => b.who === 'streamer' && b.pkt.op === 19), 'Checkpoint must emit op 19 STREAM_DELETE');
+  assert(
+    scienceCalls.some((c) => c.events.some((e) => e.type === 'video_stream_ended' && e.properties.exit_reason === 'checkpoint' && e.properties.context === 'stream')),
+    'Checkpoint must flush video_stream_ended with context=stream'
+  );
+
+  // stopStream remains synchronous and dispatches video_stream_ended + clears timers
+  const callsBeforeStop = scienceCalls.length;
   const stopRes = stream.stopStream();
   assert.strictEqual(stopRes.success, true);
   assert.strictEqual(stream.scienceHeartbeatTimer, null, 'stopStream must clear scienceHeartbeatTimer');
+  assert.strictEqual(stream.checkpointTimer, null, 'stopStream must clear checkpointTimer');
   await new Promise((r) => setTimeout(r, 20));
-  const endedCall = scienceCalls.find((c) => c.events.some((e) => e.type === 'video_stream_ended'));
+  const endedCall = scienceCalls.slice(callsBeforeStop).find((c) => c.events.some((e) => e.type === 'video_stream_ended'));
   assert(endedCall, 'stopStream must dispatch video_stream_ended telemetry');
   const endedEvt = endedCall.events.find((e) => e.type === 'video_stream_ended');
   assert.strictEqual(endedEvt.properties.exit_reason, 'user_closed');

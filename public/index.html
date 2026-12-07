@@ -977,6 +977,18 @@
                       <span class="text-[#94a3b8]">Chẩn đoán DAVE MLS:</span>
                       <span id="streamDaveDiagText" class="text-[11px] text-[#94a3b8] font-mono text-right">--</span>
                     </div>
+                    <div class="flex items-center justify-between p-2.5 bg-[#07080c] border border-[#8fb5d9]/15 gap-2">
+                      <span class="text-[#94a3b8]">Science &amp; Quyền riêng tư:</span>
+                      <span id="streamScienceStatusText" class="text-[11px] text-[#94a3b8] font-mono text-right">--</span>
+                    </div>
+                    <div class="flex items-center justify-between p-2.5 bg-[#07080c] border border-[#8fb5d9]/15 gap-2">
+                      <span class="text-[#94a3b8]">Chốt phiên 2h (Flush):</span>
+                      <span id="streamCheckpointStatusText" class="text-[11px] text-[#94a3b8] font-mono text-right">--</span>
+                    </div>
+                    <div class="flex items-center justify-between p-2.5 bg-[#07080c] border border-[#8fb5d9]/15 gap-2">
+                      <span class="text-[#94a3b8]">Huy hiệu Stream Profile:</span>
+                      <span id="streamProfileBadgeStatusText" class="text-[11px] text-[#94a3b8] font-mono text-right">Chưa kiểm tra</span>
+                    </div>
                     <div class="flex items-center justify-between p-2.5 bg-[#07080c] border border-[#8fb5d9]/15">
                       <span class="text-[#94a3b8]">Streamer (Chính):</span>
                       <span id="streamerStatusIndicator" class="font-semibold text-[#94a3b8] font-mono">Chưa kết nối</span>
@@ -1007,15 +1019,20 @@
                       <div class="text-[11px] text-[#94a3b8] italic text-center py-2">Đang chờ khán giả...</div>
                     </div>
                   </div>
+
+                  <div class="grid grid-cols-2 gap-2">
+                    <button id="btnStreamCheckpoint" class="bg-[#07080c] hover:bg-[#191c26] text-[#05ffa1] border border-[#05ffa1]/40 py-2 px-2 text-[11px] font-bold font-mono uppercase cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed" title="Đẩy video_stream_ended lên Discord và làm mới Go Live mà không mất bộ đếm">↻ Chốt Phiên Ngay</button>
+                    <button id="btnCheckStreamBadge" class="bg-[#07080c] hover:bg-[#191c26] text-[#8fb5d9] border border-[#8fb5d9]/40 py-2 px-2 text-[11px] font-bold font-mono uppercase cursor-pointer transition-colors" title="Kiểm tra Data &amp; Privacy (analytics_token) và huy hiệu Stream trên Profile Discord">🔍 Check Huy Hiệu</button>
+                  </div>
                 </div>
 
                 <div class="bg-[#07080c] p-3.5 border border-[#ff2a3c]/25 text-[11px] text-[#94a3b8] space-y-1.5 font-mono">
                   <div class="font-bold text-[#ffaa00] uppercase">Cột mốc huy hiệu Stream:</div>
-                  <div class="flex justify-between"><span>• Đột phá: <strong class="text-white">20h</strong></span> <span class="text-[#05ffa1] font-bold">TIER 1</span></div>
-                  <div class="flex justify-between"><span>• Nổi bật: <strong class="text-white">75h</strong></span> <span class="text-[#ffae00]">TIER 2</span></div>
-                  <div class="flex justify-between"><span>• Xu hướng: <strong class="text-white">150h</strong></span> <span class="text-[#94a3b8]">TIER 3</span></div>
-                  <div class="flex justify-between"><span>• Tiêu điểm: <strong class="text-white">300-500h</strong></span> <span class="text-[#8fb5d9]">TIER 4</span></div>
-                  <div class="flex justify-between border-t border-[#8fb5d9]/20 pt-1"><span>• Xuất thần: <strong class="text-white">5.000h+</strong></span> <span class="text-[#ff5c6c] font-bold">MAX</span></div>
+                  <div class="flex justify-between"><span>• Tân binh (Newcomer): <strong class="text-white">1h</strong></span> <span class="text-[#05ffa1] font-bold">TIER 1</span></div>
+                  <div class="flex justify-between"><span>• Mới nổi (Fledgling): <strong class="text-white">5h</strong></span> <span class="text-[#8fb5d9]">TIER 2</span></div>
+                  <div class="flex justify-between"><span>• Đột phá (Breakout): <strong class="text-white">20h</strong></span> <span class="text-[#ffae00]">TIER 3</span></div>
+                  <div class="flex justify-between"><span>• Nổi bật / Xu hướng: <strong class="text-white">75h - 150h</strong></span> <span class="text-[#94a3b8]">TIER 4-5</span></div>
+                  <div class="flex justify-between border-t border-[#8fb5d9]/20 pt-1"><span>• Xuất thần (Phenomenon): <strong class="text-white">5.000h+</strong></span> <span class="text-[#ff5c6c] font-bold">MAX</span></div>
                 </div>
               </div>
             </div>

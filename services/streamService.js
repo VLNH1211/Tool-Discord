@@ -18,6 +18,8 @@ const execFileAsync = promisify(execFile);
 // Valid 16x16 black JPEG Data URI fallback used when posting Go Live stream preview thumbnails
 const DEFAULT_ECO_PREVIEW_JPEG_URI =
   'data:image/jpeg;base64,/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYwLjMxLjEwMgD/2wBDAAgUFBcUFxsbGxsbGyAeICEhISAgICAhISEkJCQqKiokJCQhISQkKCgqKi4vLisrKisvLzIyMjw8OTlGRkhWVmf/xABLAAEBAAAAAAAAAAAAAAAAAAAACAEBAAAAAAAAAAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAABEBAAAAAAAAAAAAAAAAAAAAAP/AABEIABAAEAMBIgACEQADEQD/2gAMAwEAAhEDEQA/AJ/AB//Z';
+const STREAM_CHECKPOINT_INTERVAL_MS = 2 * 60 * 60 * 1000;
+const STREAM_CHECKPOINT_GAP_MS = 2500;
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -50,6 +52,7 @@ class StreamService {
     this.viewerClient = null;
     this.streamerToken = null;
     this.streamerAnalyticsToken = null;
+    this.analyticsEnabled = null;
     this.viewerToken = null;
     this.viewerUserId = null;
     this.viewerUsername = null;
@@ -60,6 +63,19 @@ class StreamService {
     this.lastScienceOk = null;
     this.streamPreviewUploaded = false;
     this._viewerScienceNotified = false;
+    this.streamSegmentStartTime = null;
+    this.streamCheckpointsCount = 0;
+    this.lastCheckpointAt = null;
+    this.nextCheckpointAt = null;
+    this.streamerCheckpointInFlight = false;
+    this.checkpointIntervalMs = STREAM_CHECKPOINT_INTERVAL_MS;
+    this.checkpointGapMs = STREAM_CHECKPOINT_GAP_MS;
+    this.profileStreamingBadge = null;
+    this.badgeLastCheckedAt = null;
+    this._resetStreamerStreamWaiter = null;
+    this._waitForStreamerStream = null;
+    this._resetViewerStreamWaiter = null;
+    this._waitForViewerStream = null;
 
     this.voiceRtc = null;
     this.streamRtc = null;
@@ -72,6 +88,7 @@ class StreamService {
     this.mediaLoopTimer = null;
     this.opusLoopTimer = null;
     this.scienceHeartbeatTimer = null;
+    this.checkpointTimer = null;
     this.pingInterval = null;
     this.spectatorRefreshInterval = null;
     this.viewerReconnectTimer = null;
@@ -152,8 +169,14 @@ class StreamService {
       videoFramesSent: 0,
       scienceEventsSent: 0,
       lastScienceOk: null,
+      analyticsEnabled: null,
       streamPreviewUploaded: false,
       maxViewers: 0,
+      streamCheckpointsCount: 0,
+      lastCheckpointAt: null,
+      nextCheckpointAt: null,
+      profileStreamingBadge: null,
+      badgeLastCheckedAt: null,
     };
 
     this.onStatusChange = null;
@@ -212,8 +235,14 @@ class StreamService {
     this.status.viewerVideoPacketsReceived = viewerStat?.videoPacketsReceived || 0;
     this.status.scienceEventsSent = this.scienceEventsSent || 0;
     this.status.lastScienceOk = this.lastScienceOk;
+    this.status.analyticsEnabled = this.analyticsEnabled;
     this.status.streamPreviewUploaded = Boolean(this.streamPreviewUploaded);
     this.status.maxViewers = this.maxViewers || 0;
+    this.status.streamCheckpointsCount = this.streamCheckpointsCount || 0;
+    this.status.lastCheckpointAt = this.lastCheckpointAt;
+    this.status.nextCheckpointAt = this.nextCheckpointAt;
+    this.status.profileStreamingBadge = this.profileStreamingBadge;
+    this.status.badgeLastCheckedAt = this.badgeLastCheckedAt;
   }
 
   _getCurrentViewerCount() {
@@ -234,6 +263,8 @@ class StreamService {
     const numViewers =
       overrides.numViewers !== undefined ? Number(overrides.numViewers) : this._getCurrentViewerCount();
     const maxViewers = Math.max(this.maxViewers || 0, numViewers);
+    const segStart = this.streamSegmentStartTime || this.startTime;
+    const durationSeconds = segStart ? Math.max(0, Math.floor((Date.now() - segStart) / 1000)) : 0;
     return {
       guildId: this.guildId,
       channelId: this.channelId,
@@ -248,7 +279,8 @@ class StreamService {
       frameRate: 30,
       numViewers,
       maxViewers,
-      durationSeconds: this.startTime ? Math.floor((Date.now() - this.startTime) / 1000) : 0,
+      durationSeconds,
+      durationMs: durationSeconds * 1000,
       ...overrides,
     };
   }
@@ -305,7 +337,42 @@ class StreamService {
     }
   }
 
-  async _initStreamScienceAndPreview() {
+  _scheduleNextCheckpoint(delayMs = null) {
+    if (this.checkpointTimer) {
+      clearTimeout(this.checkpointTimer);
+      this.checkpointTimer = null;
+    }
+    if (!this.isRunning) {
+      this.nextCheckpointAt = null;
+      return;
+    }
+    const waitMs = Math.max(50, Number(delayMs) || this.checkpointIntervalMs || STREAM_CHECKPOINT_INTERVAL_MS);
+    this.nextCheckpointAt = Date.now() + waitMs;
+    this.checkpointTimer = setTimeout(() => {
+      this.checkpointTimer = null;
+      this.performStreamCheckpoint({ reason: 'auto_2h' }).catch(() => {});
+    }, waitMs);
+  }
+
+  async checkBadgeAndPrivacyStatus(explicitToken = null) {
+    const token = explicitToken || this.streamerToken;
+    if (!token || typeof this.discordClient.getStreamingBadgeStatus !== 'function') {
+      return { success: false, message: 'Chưa có Token tài khoản Streamer.' };
+    }
+    const userId = this.streamerClient?.user?.id || null;
+    const res = await this.discordClient.getStreamingBadgeStatus(token, userId);
+    if (res?.success) {
+      if (this.streamerToken === token) {
+        this.analyticsEnabled = Boolean(res.analyticsEnabled);
+        this.profileStreamingBadge = res.matchedBadge || null;
+        this.badgeLastCheckedAt = res.checkedAt || Date.now();
+        this.emitStatus();
+      }
+    }
+    return res;
+  }
+
+  async _initStreamScienceAndPreview({ isCheckpoint = false } = {}) {
     if (!this.isRunning || !this.streamerToken) return;
     if (this.scienceHeartbeatTimer) {
       clearInterval(this.scienceHeartbeatTimer);
@@ -313,15 +380,18 @@ class StreamService {
     }
 
     try {
-      const profileRes = await this.discordClient.getCurrentUser(this.streamerToken);
-      if (!this.isRunning) return;
+      if (!isCheckpoint || !this.streamerAnalyticsToken) {
+        const profileRes = await this.discordClient.getCurrentUser(this.streamerToken);
+        if (!this.isRunning) return;
 
-      this.streamerAnalyticsToken = profileRes?.data?.analytics_token || null;
-      if (!this.streamerAnalyticsToken) {
-        this.log(
-          '⚠️ Không lấy được analytics_token của acc Streamer — hãy kiểm tra bật "Use data to personalize my Discord experience" trong Discord Settings -> Data & Privacy để Discord tính giờ huy hiệu Stream!',
-          'warn'
-        );
+        this.streamerAnalyticsToken = profileRes?.data?.analytics_token || null;
+        this.analyticsEnabled = Boolean(this.streamerAnalyticsToken);
+        if (!this.streamerAnalyticsToken) {
+          this.log(
+            '⚠️ CẢNH BÁO: Acc Streamer đang TẮT "Use data to personalize my Discord experience" (analytics_token=null) -> Discord sẽ KHÔNG tính giờ huy hiệu Stream!',
+            'warn'
+          );
+        }
       }
 
       await this._uploadStreamPreview();
@@ -330,18 +400,26 @@ class StreamService {
       if (this.streamerAnalyticsToken) {
         const ok = await this._sendStreamScience('started');
         if (ok) {
-          this.log('📡 Đã gửi Science Go Live telemetry (started + thumbnail preview) tới Discord.');
+          this.log(
+            `📡 Đã gửi Science Go Live telemetry (context=stream, participant=sender${isCheckpoint ? ', checkpoint' : ''}) tới Discord.`
+          );
         }
       }
 
       if (!this.isRunning) return;
+      this._scheduleNextCheckpoint();
       this.scienceHeartbeatTimer = setInterval(() => {
-        if (!this.isRunning || !this.streamRtc?.ready) return;
+        if (!this.isRunning || !this.streamRtc?.ready || this.streamerCheckpointInFlight) return;
         if (this.streamerAnalyticsToken) {
           this._sendStreamScience('heartbeat').catch(() => {});
         }
         this._uploadStreamPreview().catch(() => {});
       }, 300000);
+
+      if (!isCheckpoint && typeof this.discordClient.getStreamingBadgeStatus === 'function') {
+        this.checkBadgeAndPrivacyStatus(this.streamerToken).catch(() => {});
+      }
+      this.emitStatus();
     } catch (err) {
       this.log(`⚠️ Khởi tạo Go Live Science telemetry gặp lỗi nhỏ: ${err.message}`, 'warn');
     }
@@ -572,11 +650,19 @@ class StreamService {
     this.isRunning = true;
     this.streamerToken = String(streamerToken).trim();
     this.streamerAnalyticsToken = null;
+    this.analyticsEnabled = null;
     this.maxViewers = 0;
     this.scienceEventsSent = 0;
     this.lastScienceOk = null;
     this.streamPreviewUploaded = false;
     this._viewerScienceNotified = false;
+    this.streamSegmentStartTime = null;
+    this.streamCheckpointsCount = 0;
+    this.lastCheckpointAt = null;
+    this.nextCheckpointAt = null;
+    this.streamerCheckpointInFlight = false;
+    this.profileStreamingBadge = null;
+    this.badgeLastCheckedAt = null;
     const cleanViewerToken = viewerToken ? String(viewerToken).trim() : null;
     this.viewerToken = (cleanViewerToken && cleanViewerToken !== this.streamerToken) ? cleanViewerToken : null;
     this.channelId = cleanChannelId;
@@ -631,8 +717,14 @@ class StreamService {
       videoFramesSent: 0,
       scienceEventsSent: 0,
       lastScienceOk: null,
+      analyticsEnabled: null,
       streamPreviewUploaded: false,
       maxViewers: 0,
+      streamCheckpointsCount: 0,
+      lastCheckpointAt: null,
+      nextCheckpointAt: null,
+      profileStreamingBadge: null,
+      badgeLastCheckedAt: null,
     };
     this.emitStatus();
 
@@ -831,8 +923,29 @@ class StreamService {
     this.log(`Parent Voice RTC đã sẵn sàng (mode=${this.voiceRtc.encryptionMode}, dave_v=${this.voiceRtc.daveProtocolVersion})`);
     this.emitStatus();
 
+    await this._launchGoLiveAndConnectRtc({ isCheckpoint: false });
+  }
+
+  async _launchGoLiveAndConnectRtc({ isCheckpoint = false } = {}) {
+    if (!this.isRunning || !this.streamerClient?.user) return;
+    const streamerUser = this.streamerClient.user;
+    const cleanChannelId = this.channelId;
+
+    if (this.streamRtc) {
+      const staleRtc = this.streamRtc;
+      this.streamRtc = null;
+      try { staleRtc.destroy(); } catch {}
+    }
+
+    if (typeof this._resetStreamerStreamWaiter === 'function') {
+      this._resetStreamerStreamWaiter();
+    } else {
+      const shardSessionId = this.streamerClient.ws?.shards?.first()?.sessionId || null;
+      this._attachStreamerRawListener(streamerUser.id, shardSessionId);
+    }
+
     // 5. Create Go Live Stream (op 18 STREAM_CREATE) -> wait for STREAM_CREATE + STREAM_SERVER_UPDATE
-    this.log('Đang gửi STREAM_CREATE (Go Live RTC)...');
+    this.log(`Đang gửi STREAM_CREATE (${isCheckpoint ? 'Checkpoint Go Live RTC' : 'Go Live RTC'})...`);
     this.streamerClient.ws.broadcast({
       op: 18,
       d: {
@@ -843,7 +956,9 @@ class StreamService {
       },
     });
 
-    const { streamCreate, streamServer } = await signaling.waitForStream(15000);
+    const { streamCreate, streamServer } = await this._waitForStreamerStream(15000);
+    if (!this.isRunning) return;
+
     this.streamerStreamCreate = streamCreate;
     this.streamerStreamServer = streamServer;
     this.streamKey = streamCreate.stream_key || `guild:${this.guildId}:${cleanChannelId}:${streamerUser.id}`;
@@ -888,7 +1003,7 @@ class StreamService {
     streamRtc.on('sinkWants', () => this._triggerImmediateKeyframe(false));
     streamRtc.on('rtcpFeedback', () => this._triggerImmediateKeyframe(false));
     streamRtc.on('close', ({ code, reason }) => {
-      if (this.streamRtc !== streamRtc || !this.isRunning) return;
+      if (this.streamRtc !== streamRtc || !this.isRunning || this.streamerCheckpointInFlight) return;
       this.log(`Stream Go Live RTC ngắt kết nối (code=${code} ${reason}) -> tự động phục hồi...`, 'error');
       this.status.streamerState = 'reconnecting';
       this.status.lastError = `Stream RTC đóng (${code} ${reason}) - đang tự nối lại...`;
@@ -897,11 +1012,14 @@ class StreamService {
     });
 
     await streamRtc.connect(15000);
+    if (!this.isRunning) return;
 
     streamRtc.setVideoState(true, 320, 192, this._resolveEffectiveFps(), 32000);
     streamRtc.setSpeaking(2);
     this.voiceRtc?.setSpeaking(0);
 
+    this.streamSegmentStartTime = Date.now();
+    this._viewerScienceNotified = false;
     this._startMediaLoops();
     this.updateStreamPresence(this.gameTitle, this.gameId);
 
@@ -912,7 +1030,114 @@ class StreamService {
     this.log(
       `✅ Streamer Go Live AEAD+DAVE thành công! mode=${streamRtc.encryptionMode}, dave_v=${streamRtc.daveProtocolVersion}, streamKey=${this.streamKey}`
     );
-    this._initStreamScienceAndPreview().catch(() => {});
+    this._initStreamScienceAndPreview({ isCheckpoint }).catch(() => {});
+  }
+
+  async performStreamCheckpoint({ reason = 'auto_2h' } = {}) {
+    if (!this.isRunning || !this.streamerClient?.user) {
+      return { success: false, skipped: true, message: 'Stream chưa hoạt động.' };
+    }
+    if (this.streamerCheckpointInFlight || this.streamerReconnectInFlight) {
+      return { success: false, skipped: true, message: 'Đang chốt phiên hoặc đang khôi phục kết nối.' };
+    }
+    if (reason === 'auto_2h' && this._getCurrentViewerCount() < 1) {
+      this.log('⏸️ Tạm hoãn chốt phiên 2h vì hiện có 0 khán giả -> kiểm tra lại sau 5 phút.', 'warn');
+      this._scheduleNextCheckpoint(300000);
+      return { success: false, skipped: true, reason: 'no_viewers', message: 'Chờ có khán giả để chốt phiên.' };
+    }
+
+    if (this.checkpointTimer) {
+      clearTimeout(this.checkpointTimer);
+      this.checkpointTimer = null;
+    }
+    this.nextCheckpointAt = null;
+    this.streamerCheckpointInFlight = true;
+
+    try {
+      const segStart = this.streamSegmentStartTime || this.startTime;
+      const segmentSec = segStart ? Math.max(0, Math.floor((Date.now() - segStart) / 1000)) : 0;
+      const exitReason = reason === 'auto_2h' ? 'checkpoint' : 'manual_checkpoint';
+      const oldKey = this.streamKey;
+
+      const endedSnapshot =
+        this.streamerToken && this.streamerAnalyticsToken && oldKey
+          ? {
+              token: this.streamerToken,
+              analyticsToken: this.streamerAnalyticsToken,
+              ctx: this._buildStreamScienceContext({
+                streamKey: oldKey,
+                exitReason,
+                durationSeconds: segmentSec,
+                durationMs: segmentSec * 1000,
+              }),
+            }
+          : null;
+
+      this.log(`🔄 Đang chốt phiên Stream (${segmentSec}s) để Discord ghi nhận video_stream_ended...`);
+
+      const oldStreamRtc = this.streamRtc;
+      this.streamRtc = null;
+      if (oldStreamRtc) {
+        try { oldStreamRtc.destroy(); } catch {}
+      }
+
+      if (this.pingInterval) {
+        clearInterval(this.pingInterval);
+        this.pingInterval = null;
+      }
+      const oldViewerStreamRtc = this.viewerStreamRtc;
+      this.viewerStreamRtc = null;
+      if (oldViewerStreamRtc) {
+        try { oldViewerStreamRtc.destroy(); } catch {}
+      }
+      this.status.viewerRtcConnected = false;
+
+      if (oldKey && this.streamerClient?.ws?.status === 0) {
+        try {
+          this.streamerClient.ws.broadcast({ op: 19, d: { stream_key: oldKey } });
+        } catch {}
+      }
+
+      if (endedSnapshot) {
+        await Promise.race([
+          this._sendStreamScience('ended', { snapshot: endedSnapshot, exitReason }),
+          sleep(4000),
+        ]);
+      }
+
+      await sleep(Math.max(20, this.checkpointGapMs));
+      if (!this.isRunning) return { success: false, stopped: true };
+
+      await this._launchGoLiveAndConnectRtc({ isCheckpoint: true });
+
+      this.streamCheckpointsCount += 1;
+      this.lastCheckpointAt = Date.now();
+      this.emitStatus();
+      this.log(`✅ Đã chốt phiên #${this.streamCheckpointsCount} thành công và tự mở lại Go Live sạch sẽ!`);
+
+      if (this.viewerToken && this.viewerClient?.user && this.viewerVoiceRtc?.ready) {
+        try {
+          await this._connectViewerStreamOnly();
+        } catch (vErr) {
+          this.log(`⚠️ Viewer nối lại sau checkpoint gặp lỗi nhỏ (${vErr.message}) -> tự phục hồi...`, 'warn');
+          this._scheduleViewerRecovery('checkpoint_rewatch', 1000);
+        }
+      }
+
+      this.checkBadgeAndPrivacyStatus().catch(() => {});
+      return {
+        success: true,
+        checkpointsCount: this.streamCheckpointsCount,
+        flushedSeconds: segmentSec,
+        status: this.getStatus(),
+      };
+    } catch (err) {
+      this.log(`⚠️ Lỗi khi chốt phiên Stream: ${err.message} -> kích hoạt phục hồi tự động...`, 'warn');
+      this._scheduleStreamerRecovery('checkpoint_error', 2000);
+      return { success: false, message: err.message };
+    } finally {
+      this.streamerCheckpointInFlight = false;
+    }
   }
 
   _scheduleStreamerRecovery(reason = 'unknown', delayMs = 2500, { forceRelogin = false } = {}) {
@@ -974,12 +1199,20 @@ class StreamService {
     let streamResolved = false;
 
     const voicePromise = new Promise((resolve) => { resolveVoice = resolve; });
-    const streamPromise = new Promise((resolve) => { resolveStream = resolve; });
+    let streamPromise = new Promise((resolve) => { resolveStream = resolve; });
 
     this.streamerSessionId = null;
     this.streamerVoiceServer = null;
     this.streamerStreamCreate = null;
     this.streamerStreamServer = null;
+
+    const resetStreamWaiter = () => {
+      this.streamerStreamCreate = null;
+      this.streamerStreamServer = null;
+      streamResolved = false;
+      streamPromise = new Promise((resolve) => { resolveStream = resolve; });
+    };
+    this._resetStreamerStreamWaiter = resetStreamWaiter;
 
     const tryResolveVoice = () => {
       if (!voiceResolved && this.streamerSessionId && this.streamerVoiceServer) {
@@ -1072,6 +1305,9 @@ class StreamService {
         }
       } else if (packet.t === 'STREAM_DELETE') {
         if (d.stream_key && d.stream_key === this.streamKey) {
+          if (this.streamerCheckpointInFlight) {
+            return;
+          }
           this.log(`Discord gửi STREAM_DELETE (reason=${d.reason || 'unknown'})`, 'error');
           if (this.isRunning && this.streamerToken && !this.streamerReconnectInFlight) {
             this.status.streamerState = 'reconnecting';
@@ -1092,6 +1328,15 @@ class StreamService {
     this.activeStreamerRawHandler = handler;
     this.streamerClient.on('raw', handler);
 
+    const waitForStream = (ms = 15000) =>
+      Promise.race([
+        streamPromise,
+        sleep(ms).then(() => {
+          throw new Error('Timeout chờ STREAM_CREATE / STREAM_SERVER_UPDATE từ Discord');
+        }),
+      ]);
+    this._waitForStreamerStream = waitForStream;
+
     return {
       waitForVoice: (ms = 15000) =>
         Promise.race([
@@ -1100,13 +1345,8 @@ class StreamService {
             throw new Error('Timeout chờ VOICE_STATE_UPDATE / VOICE_SERVER_UPDATE từ Discord');
           }),
         ]),
-      waitForStream: (ms = 15000) =>
-        Promise.race([
-          streamPromise,
-          sleep(ms).then(() => {
-            throw new Error('Timeout chờ STREAM_CREATE / STREAM_SERVER_UPDATE từ Discord');
-          }),
-        ]),
+      waitForStream,
+      resetStreamWaiter,
     };
   }
 
@@ -1184,6 +1424,11 @@ class StreamService {
       clearInterval(this.scienceHeartbeatTimer);
       this.scienceHeartbeatTimer = null;
     }
+    if (this.checkpointTimer) {
+      clearTimeout(this.checkpointTimer);
+      this.checkpointTimer = null;
+    }
+    this.nextCheckpointAt = null;
   }
 
   _cleanupViewerConnections({ destroyClient = false } = {}) {
@@ -1301,12 +1546,24 @@ class StreamService {
     let vvDone = false;
     let vsDone = false;
     const viewerVoicePromise = new Promise((r) => { resolveViewerVoice = r; });
-    const viewerStreamPromise = new Promise((r) => { resolveViewerStream = r; });
+    let viewerStreamPromise = new Promise((r) => { resolveViewerStream = r; });
 
     this.viewerSessionId = null;
     this.viewerVoiceServer = null;
     this.viewerStreamCreate = null;
     this.viewerStreamServer = null;
+
+    this._resetViewerStreamWaiter = () => {
+      this.viewerStreamCreate = null;
+      this.viewerStreamServer = null;
+      vsDone = false;
+      viewerStreamPromise = new Promise((r) => { resolveViewerStream = r; });
+    };
+    this._waitForViewerStream = (ms = 15000) =>
+      Promise.race([
+        viewerStreamPromise,
+        sleep(ms).then(() => { throw new Error('Viewer timeout chờ STREAM_SERVER_UPDATE'); }),
+      ]);
 
     const viewerShardSessionId = client.ws?.shards?.first()?.sessionId || null;
 
@@ -1364,8 +1621,12 @@ class StreamService {
           resolveViewerStream({ streamCreate: this.viewerStreamCreate, streamServer: this.viewerStreamServer });
         }
       } else if (packet.t === 'STREAM_DELETE' && d.stream_key === this.streamKey) {
-        this.log(`⚠️ [Viewer GW] Nhận STREAM_DELETE (${d.reason || 'unknown'}) -> sẽ tự động xem lại stream...`, 'warn');
         this.activeWatcherIds.delete(viewerUser.id);
+        if (this.streamerCheckpointInFlight) {
+          this.log('🔄 [Viewer GW] Chốt phiên 2h -> tạm dừng xem để đợi kênh phát mới...');
+          return;
+        }
+        this.log(`⚠️ [Viewer GW] Nhận STREAM_DELETE (${d.reason || 'unknown'}) -> sẽ tự động xem lại stream...`, 'warn');
         this.status.viewerState = 'reconnecting';
         this.emitStatus();
         this._scheduleViewerRecovery(`viewer_gw_stream_deleted_${d.reason || 'unknown'}`, 1800);
@@ -1421,16 +1682,36 @@ class StreamService {
 
     if (!this.isRunning) return;
 
+    await this._connectViewerStreamOnly();
+  }
+
+  async _connectViewerStreamOnly() {
+    if (!this.isRunning || !this.viewerClient?.user || !this.streamKey) return;
+    const client = this.viewerClient;
+    const viewerUser = client.user;
+    const streamerId = this.streamerClient?.user?.id;
+    const vSessionId = this.viewerSessionId;
+
+    if (this.pingInterval) {
+      clearInterval(this.pingInterval);
+      this.pingInterval = null;
+    }
+    if (this.viewerStreamRtc) {
+      const oldStream = this.viewerStreamRtc;
+      this.viewerStreamRtc = null;
+      try { oldStream.destroy(); } catch {}
+    }
+    if (typeof this._resetViewerStreamWaiter === 'function') {
+      this._resetViewerStreamWaiter();
+    }
+
     // 3. Viewer watches Go Live Stream (op 20 STREAM_WATCH + op 21 STREAM_PING)
     client.ws.broadcast({
       op: 20,
       d: { stream_key: this.streamKey },
     });
 
-    const { streamCreate: vsc, streamServer: vss } = await Promise.race([
-      viewerStreamPromise,
-      sleep(15000).then(() => { throw new Error('Viewer timeout chờ STREAM_SERVER_UPDATE'); }),
-    ]);
+    const { streamCreate: vsc, streamServer: vss } = await this._waitForViewerStream(15000);
 
     if (!this.isRunning) return;
 
@@ -1459,7 +1740,7 @@ class StreamService {
     streamRtc.on('daveReady', () => this.emitStatus());
     streamRtc.on('firstVideoPacket', () => this.emitStatus());
     streamRtc.on('close', ({ code, reason }) => {
-      if (this.viewerStreamRtc !== streamRtc || !this.isRunning) return;
+      if (this.viewerStreamRtc !== streamRtc || !this.isRunning || this.streamerCheckpointInFlight) return;
       this.log(`⚠️ STREAM-VIEWER RTC đóng (code=${code} ${reason}) -> tự động xem lại stream!`, 'warn');
       this.status.viewerRtcConnected = false;
       this.status.viewerState = 'reconnecting';
@@ -1474,7 +1755,6 @@ class StreamService {
     setTimeout(() => this._triggerImmediateKeyframe(true), 2000);
 
     client.ws.broadcast({ op: 21, d: { stream_key: this.streamKey } });
-    if (this.pingInterval) clearInterval(this.pingInterval);
     this.pingInterval = setInterval(() => {
       if (this.viewerClient && this.streamKey && this.isRunning && this.viewerClient.ws?.status === 0) {
         try {
@@ -1686,7 +1966,7 @@ class StreamService {
   }
 
   _auditConnectionHealth(activeIds, streamerId) {
-    if (!this.isRunning) return;
+    if (!this.isRunning || this.streamerCheckpointInFlight) return;
 
     // 1. Audit Streamer room membership
     if (streamerId && this.streamerToken && !this.streamerReconnectInFlight && !this.streamerReconnectTimer) {
@@ -1942,16 +2222,24 @@ class StreamService {
 
     this.streamerToken = null;
     this.streamerAnalyticsToken = null;
+    this.analyticsEnabled = null;
     this.viewerToken = null;
     this.viewerUserId = null;
     this.viewerUsername = null;
     this.streamKey = null;
     this.startTime = null;
+    this.streamSegmentStartTime = null;
     this.maxViewers = 0;
     this.scienceEventsSent = 0;
     this.lastScienceOk = null;
     this.streamPreviewUploaded = false;
     this._viewerScienceNotified = false;
+    this.streamCheckpointsCount = 0;
+    this.lastCheckpointAt = null;
+    this.nextCheckpointAt = null;
+    this.streamerCheckpointInFlight = false;
+    this.profileStreamingBadge = null;
+    this.badgeLastCheckedAt = null;
     this.spectators.clear();
 
     this.status = {
@@ -1983,8 +2271,14 @@ class StreamService {
       videoFramesSent: 0,
       scienceEventsSent: 0,
       lastScienceOk: null,
+      analyticsEnabled: null,
       streamPreviewUploaded: false,
       maxViewers: 0,
+      streamCheckpointsCount: 0,
+      lastCheckpointAt: null,
+      nextCheckpointAt: null,
+      profileStreamingBadge: null,
+      badgeLastCheckedAt: null,
     };
 
     this.emitStatus();

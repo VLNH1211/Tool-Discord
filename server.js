@@ -598,6 +598,29 @@ app.get('/api/stream/status', (req, res) => {
   res.json({ success: true, status: req.ctx.streamService.getStatus() });
 });
 
+app.get('/api/stream/badge-check', async (req, res) => {
+  try {
+    const { taskManager, streamService } = req.ctx;
+    const token = streamService.streamerToken || taskManager.user.token;
+    if (!token) {
+      return res.status(400).json({ success: false, message: 'Chưa có Token tài khoản Streamer.' });
+    }
+    const result = await streamService.checkBadgeAndPrivacyStatus(token);
+    res.json(result);
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+app.post('/api/stream/checkpoint', async (req, res) => {
+  try {
+    const result = await req.ctx.streamService.performStreamCheckpoint({ reason: 'manual' });
+    res.json(result);
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 app.post('/api/stream/presence', (req, res) => {
   const { gameTitle, gameId } = req.body;
   const result = req.ctx.streamService.updateStreamPresence(gameTitle || 'VALORANT', gameId || '700136079562375258');
