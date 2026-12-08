@@ -40,6 +40,14 @@ class DiscordClient {
     this.scienceSequence = 0;
   }
 
+  getSuperProperties(overrides = {}) {
+    return {
+      ...DEFAULT_SUPER_PROPERTIES,
+      system_locale: 'vi',
+      ...overrides
+    };
+  }
+
   getHeaders(userToken) {
     let cleanToken = (userToken || '').trim();
     cleanToken = cleanToken.replace(/^['"]|['"]$/g, '').replace(/^(Authorization:|Bearer|Bot)\s+/i, '').trim();

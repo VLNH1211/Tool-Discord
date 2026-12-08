@@ -338,8 +338,8 @@ app.post('/api/auth/login', async (req, res) => {
       taskManager.addLog(`✅ Đã lưu Discord @${profile.username} vào tài khoản "${req.webUser.username}"!`, 'SUCCESS');
     }
 
-    taskManager.setUser(cleanToken, analyticsToken, profile);
     const savedAccount = await accountVault.addOrUpdateAccount(cleanToken, profile, label || 'Tài khoản chính', true);
+    taskManager.setUser(cleanToken, analyticsToken, profile);
 
     res.json({
       success: true,
@@ -611,17 +611,26 @@ app.post('/api/profile/hypesquad', async (req, res) => {
 
 // --- RICH PRESENCE STUDIO ---
 
+function ensurePresenceGatewayConnected(ctx) {
+  if (ctx?.taskManager?.user?.token && ctx?.gateway && !ctx.gateway.ws) {
+    ctx.gateway.connect(ctx.taskManager.user.token);
+  }
+}
+
 app.post('/api/presence/spotify', (req, res) => {
+  ensurePresenceGatewayConnected(req.ctx);
   req.ctx.gateway.setSpotifyPresence(req.body);
   res.json({ success: true });
 });
 
 app.post('/api/presence/streaming', (req, res) => {
+  ensurePresenceGatewayConnected(req.ctx);
   req.ctx.gateway.setStreamingPresence(req.body);
   res.json({ success: true });
 });
 
 app.post('/api/presence/custom', (req, res) => {
+  ensurePresenceGatewayConnected(req.ctx);
   req.ctx.gateway.setCustomPresence(req.body);
   res.json({ success: true });
 });
@@ -639,6 +648,7 @@ app.post('/api/gateway/voice/join', (req, res) => {
     if (!channelId) {
       return res.status(400).json({ success: false, message: 'Thiếu channelId!' });
     }
+    ensurePresenceGatewayConnected(req.ctx);
     const result = req.ctx.gateway.joinVoiceChannel(guildId, channelId, selfMute, selfDeaf, selfVideo);
     res.json(result);
   } catch (error) {
@@ -664,6 +674,9 @@ app.get('/api/auto-responder', (req, res) => {
 
 app.post('/api/auto-responder', (req, res) => {
   req.ctx.gateway.updateAutoResponderSettings(req.body);
+  if (req.ctx.gateway.autoResponder?.enabled) {
+    ensurePresenceGatewayConnected(req.ctx);
+  }
   res.json({ success: true, settings: req.ctx.gateway.getAutoResponderSettings() });
 });
 

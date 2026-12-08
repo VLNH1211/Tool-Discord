@@ -190,15 +190,41 @@ class TaskManager {
 
   // --- AUTH & USER PROFILE ---
 
+  _needsGatewayActive() {
+    return Boolean(
+      this.playtimeTask?.status === 'running' ||
+      this.diversityTask?.status === 'running' ||
+      this.gateway?.autoResponder?.enabled ||
+      this.gateway?.currentActivity ||
+      (Array.isArray(this.gateway?.currentActivities) && this.gateway.currentActivities.length > 0) ||
+      this.gateway?.voiceState
+    );
+  }
+
+  ensureGatewayConnected() {
+    if (this.settings.enableGatewayPresence && this.user.token && this.gateway && !this.gateway.ws) {
+      this.gateway.connect(this.user.token);
+    }
+  }
+
   setUser(token, analyticsToken, profile) {
+    const tokenChanged = this.user.token !== token;
     this.user.token = token;
     this.user.analyticsToken = analyticsToken;
     this.user.profile = profile;
 
     this._loadPlaytimeStats();
 
-    if (this.settings.enableGatewayPresence && token && this.gateway) {
-      this.gateway.connect(token);
+    if (this.gateway) {
+      if (!token) {
+        this.gateway.disconnect();
+      } else if (this.settings.enableGatewayPresence && this._needsGatewayActive()) {
+        if (tokenChanged || !this.gateway.ws) {
+          this.gateway.connect(token);
+        }
+      } else if (tokenChanged && this.gateway.ws) {
+        this.gateway.disconnect();
+      }
     }
 
     this.broadcastSSE('user_update', {
@@ -340,6 +366,7 @@ class TaskManager {
 
           // Update Gateway presence briefly if enabled
           if (this.settings.enableGatewayPresence && this.gateway) {
+            this.ensureGatewayConnected();
             this.gateway.updatePresence(game.name, game.id);
           }
         } else {
@@ -564,6 +591,7 @@ class TaskManager {
     }
 
     if (this.settings.enableGatewayPresence && this.gateway) {
+      this.ensureGatewayConnected();
       this.gateway.updatePresence(this.playtimeTask.game.name, this.playtimeTask.game.id);
     }
 

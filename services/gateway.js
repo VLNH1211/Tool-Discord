@@ -3,7 +3,8 @@ const { v4: uuidv4 } = require('uuid');
 const discordClient = require('./discordClient');
 
 class DiscordGatewayManager {
-  constructor() {
+  constructor({ createWebSocket = null } = {}) {
+    this.createWebSocket = typeof createWebSocket === 'function' ? createWebSocket : (url) => new WebSocket(url);
     this.ws = null;
     this.token = null;
     this.userId = null;
@@ -45,7 +46,25 @@ class DiscordGatewayManager {
 
   connect(userToken) {
     if (!userToken) return;
-    this.token = userToken.trim().replace(/^"|"$/g, '');
+    const cleanToken = String(userToken)
+      .trim()
+      .replace(/^['"]|['"]$/g, '')
+      .replace(/^(Authorization:|Bearer|Bot)\s+/i, '')
+      .trim();
+    if (!cleanToken) return;
+
+    const tokenChanged = !this.token || this.token !== cleanToken;
+    if (tokenChanged) {
+      // Reset session state whenever switching or updating tokens so we never send stale RESUME (op:6)
+      this.sessionId = null;
+      this.lastSequence = null;
+      this.resumeGatewayUrl = null;
+      this.userId = null;
+      this.username = null;
+      this.reconnectAttempts = 0;
+      this.isConnected = false;
+    }
+    this.token = cleanToken;
     this.shouldReconnect = true;
 
     if (this.reconnectTimer) {
@@ -64,7 +83,7 @@ class DiscordGatewayManager {
     try {
       const url = this.resumeGatewayUrl || 'wss://gateway.discord.gg/?v=9&encoding=json';
       this.log(`Connecting to Discord Gateway (${url.split('?')[0]})...`, 'GATEWAY');
-      this.ws = new WebSocket(url);
+      this.ws = this.createWebSocket(url);
 
       this.ws.on('open', () => {
         this.log('WebSocket connection opened. Awaiting Discord HELLO...', 'GATEWAY');
@@ -86,9 +105,13 @@ class DiscordGatewayManager {
         this.log(`Gateway disconnected. Code: ${code} - Reason: ${reasonStr}`, 'GATEWAY');
         if (code === 4004) {
           this.shouldReconnect = false;
+          const failedToken = this.token;
+          this.sessionId = null;
+          this.lastSequence = null;
+          this.resumeGatewayUrl = null;
           this.log('🔴 Gateway từ chối xác thực (4004): Token Discord đã hết hạn hoặc bị đổi mật khẩu.', 'ERROR');
           if (typeof this.onAuthFailure === 'function') {
-            try { this.onAuthFailure(this.token, reasonStr); } catch (_) {}
+            try { this.onAuthFailure(failedToken, reasonStr); } catch (_) {}
           }
           return;
         }
@@ -219,14 +242,18 @@ class DiscordGatewayManager {
 
   sendIdentify() {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const props = typeof discordClient.getSuperProperties === 'function'
+      ? discordClient.getSuperProperties()
+      : { os: 'Windows', browser: 'Discord Client', release_channel: 'stable' };
     const identifyPayload = {
       op: 2,
       d: {
         token: this.token,
-        properties: {
-          os: 'Windows',
-          browser: 'Discord Client',
-          device: 'desktop'
+        capabilities: 0,
+        properties: props,
+        compress: false,
+        client_state: {
+          guild_versions: {}
         },
         presence: {
           activities: (this.currentActivities && this.currentActivities.length > 0)
@@ -521,6 +548,7 @@ class DiscordGatewayManager {
     this.isConnected = false;
     this.sessionId = null;
     this.lastSequence = null;
+    this.resumeGatewayUrl = null;
   }
 }
 

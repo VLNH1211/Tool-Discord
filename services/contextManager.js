@@ -87,12 +87,13 @@ class UserContext {
     };
 
     this.gateway.onAuthFailure = async (failedToken, reasonStr) => {
-      const matched = this.accountVault.accounts.find(a => a.token === failedToken) || this.accountVault.getActiveAccount();
+      const cleanFailed = String(failedToken || '').trim();
+      const matched = cleanFailed ? this.accountVault.accounts.find(a => a.token === cleanFailed) : null;
       if (matched) {
         await this.accountVault.setTokenHealth(matched.id, 'expired', {
           error: `Token hết hạn hoặc mất xác thực Gateway (${reasonStr || '4004'})`
         });
-        if (this.accountVault.activeAccountId === matched.id) {
+        if (this.accountVault.activeAccountId === matched.id && this.taskManager?.user?.token === cleanFailed) {
           this.taskManager.setUser(null, null, null);
           this.taskManager.broadcastEvent('user_update', { user: null });
         }

@@ -874,6 +874,66 @@ async function testHttpRoutesInMemoryServer() {
 
     discordClient.getCurrentUser = mockQaGetCurrentUser;
 
+    // 5e. Gateway stale RESUME prevention, Desktop IDENTIFY properties, lazy connect & 4004 race guard
+    const DiscordGatewayManager = require('../services/gateway');
+    const fakeSockets = [];
+    const gwTest = new DiscordGatewayManager({
+      createWebSocket: (url) => {
+        const fakeWs = {
+          url,
+          readyState: 1,
+          sent: [],
+          handlers: {},
+          on(ev, fn) { this.handlers[ev] = fn; },
+          send(raw) { this.sent.push(JSON.parse(raw)); },
+          removeAllListeners() { this.handlers = {}; },
+          terminate() {},
+          close() {},
+        };
+        fakeSockets.push(fakeWs);
+        return fakeWs;
+      },
+    });
+    gwTest.token = 'old_revoked_token';
+    gwTest.sessionId = 'stale_session_123';
+    gwTest.lastSequence = 99;
+    gwTest.resumeGatewayUrl = 'wss://gateway-us-east1-c.discord.gg/?v=9&encoding=json';
+
+    // Switching to a NEW token must clear stale RESUME state and send full Desktop op:2 IDENTIFY
+    gwTest.connect('brand_new_token_abc');
+    assert.strictEqual(gwTest.sessionId, null, 'Switching tokens must clear stale sessionId');
+    assert.strictEqual(gwTest.lastSequence, null, 'Switching tokens must clear stale lastSequence');
+    assert.strictEqual(gwTest.resumeGatewayUrl, null, 'Switching tokens must clear stale resumeGatewayUrl');
+    assert.strictEqual(fakeSockets[0].url, 'wss://gateway.discord.gg/?v=9&encoding=json');
+    gwTest.handleMessage({ op: 10, d: { heartbeat_interval: 41250 } });
+    const idPkt = fakeSockets[0].sent.find((p) => p.op === 2);
+    assert(idPkt, 'New token connection must send op:2 IDENTIFY (never stale op:6 RESUME)');
+    assert(idPkt.d.properties?.browser_user_agent && idPkt.d.properties?.client_build_number, 'IDENTIFY must use full Desktop properties');
+    assert.strictEqual(idPkt.d.properties?.device, undefined, 'IDENTIFY must not send legacy bot-like device=desktop');
+
+    // Reconnecting the SAME active token preserves sessionId for op:6 RESUME
+    gwTest.sessionId = 'valid_session_777';
+    gwTest.lastSequence = 15;
+    gwTest.connect('brand_new_token_abc');
+    assert.strictEqual(gwTest.sessionId, 'valid_session_777', 'Same-token reconnect must keep valid sessionId');
+    gwTest.handleMessage({ op: 10, d: { heartbeat_interval: 41250 } });
+    assert(fakeSockets[1].sent.some((p) => p.op === 6 && p.d.session_id === 'valid_session_777'), 'Same-token reconnect should RESUME');
+    gwTest.disconnect();
+
+    // Idle TaskManager.setUser must NOT eagerly open a Gateway WebSocket when no Presence/Playtime/AutoResponder is active
+    let eagerConnectCount = 0;
+    const origSetUserGatewayConnect = ctx.gateway.connect;
+    ctx.gateway.connect = () => { eagerConnectCount++; };
+    ctx.taskManager.setUser('idle_new_tok', 'ana_idle', { id: '999000111', username: 'qa_streamer' });
+    assert.strictEqual(eagerConnectCount, 0, 'Idle setUser must not eagerly spawn a datacenter Gateway socket');
+    ctx.gateway.connect = origSetUserGatewayConnect;
+
+    // ContextManager onAuthFailure with an OLD token must NOT mark a newer active Vault account expired
+    const activeBefore4004 = ctx.accountVault.getActiveAccount();
+    await ctx.gateway.onAuthFailure('totally_unrelated_old_revoked_token', 'Authentication failed.');
+    const activeAfter4004 = ctx.accountVault.getActiveAccount();
+    assert.strictEqual(activeAfter4004.tokenStatus, activeBefore4004.tokenStatus, 'Stale token 4004 must never expire newer active account');
+
     // 6. Boot auto-restore for non-admin user with activeStream.running + questAutopilot.enabled
     const StreamService = require('../services/streamService');
     const origStartStream = StreamService.prototype.startStream;
@@ -928,7 +988,6 @@ async function testHttpRoutesInMemoryServer() {
       }),
     };
     storage.fileData.users.push(nonAdminBootUser);
-    const DiscordGatewayManager = require('../services/gateway');
     const origGwConnect = DiscordGatewayManager.prototype.connect;
     DiscordGatewayManager.prototype.connect = () => {};
     try {
