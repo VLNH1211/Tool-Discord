@@ -496,10 +496,120 @@ async function testQuestAutopilotVnFilterSafetyAndWebhooks() {
   assert(doneAlert, 'Expected immediate questCompleted webhook right when 1 quest completes while others run');
   assert(doneAlert.title.includes('VN Watch Video') && doneAlert.description.includes('1'));
 
+  // Verify 429 Global Rate Limit header parsing, non-aborting error guard & Browser Clean-IP Relay fallback
+  const rlParsed = qs._parseRateLimitError({
+    response: {
+      status: 429,
+      headers: { 'Retry-After': '42', 'X-RateLimit-Global': 'true' },
+      data: { message: 'You are being blocked from accessing our API temporarily due to exceeding global rate limits.' },
+    },
+  }, 1);
+  assert.strictEqual(rlParsed.isRateLimit, true);
+  assert.strictEqual(rlParsed.isGlobal, true);
+  assert(rlParsed.waitMs >= 42000, 'Expected Retry-After header (42s) to be respected over default 5s');
+
+  const relayEvents = [];
+  const rlHttp = {
+    calls: 0,
+    async get() { return { status: 200, data: { quests: sampleQuests } }; },
+    async post() {
+      this.calls++;
+      const err = new Error('You are being blocked from accessing our API temporarily due to exceeding global rate limits.');
+      err.response = {
+        status: 429,
+        headers: { 'retry-after': '30' },
+        data: { message: 'You are being blocked from accessing our API temporarily due to exceeding global rate limits.' },
+      };
+      throw err;
+    },
+  };
+  const qsRelay = new QuestService({
+    webUserId: 'u_relay',
+    storage: mockStorage,
+    accountVault: vault,
+    httpClient: rlHttp,
+    rateLimitDelays: { globalMs: [10, 15, 20, 25, 30], routeMs: [10, 15, 20, 25, 30], jitterMs: 0, minGapMs: 0, relayTimeoutMs: 500 },
+    hasActiveRelayClients: () => true,
+    onRelayRequest: (reqPayload) => {
+      relayEvents.push(reqPayload);
+      setImmediate(() => {
+        qsRelay.submitRelayResult({
+          requestId: reqPayload.requestId,
+          ok: true,
+          status: 200,
+          data: { enrolled_at: '2026-12-08T02:20:00.000Z' },
+          headers: {},
+        });
+      });
+    },
+  });
+  const relayOut = await qsRelay._postWithRateLimit(
+    'https://discord.com/api/v9/quests/900000000000000001/enroll',
+    { location: 11 },
+    {},
+    null,
+    '[Relay Test] Enroll',
+    { accountId: 'acc_ok', maxAttempts: 4 }
+  );
+  assert.strictEqual(relayEvents.length, 1, 'Server 429 must immediately attempt Browser Clean-IP Relay when client is connected');
+  assert.strictEqual(relayOut._viaBrowserRelay, true);
+  assert.strictEqual(relayOut.data.enrolled_at, '2026-12-08T02:20:00.000Z');
+
+  // Verify exhausted 429 global rate limit does NOT kill sibling queued quests (unlike real 403 suspended bans)
+  const rlFastHttp = {
+    async get() { return { status: 200, data: { quests: sampleQuests } }; },
+    async post() {
+      const err = new Error('You are being blocked from accessing our API temporarily due to exceeding global rate limits.');
+      err.response = {
+        status: 429,
+        headers: { 'x-ratelimit-global': 'true' },
+        data: { message: 'You are being blocked from accessing our API temporarily due to exceeding global rate limits.' },
+      };
+      throw err;
+    },
+  };
+  const qsNoRelay = new QuestService({
+    webUserId: 'u_norelay',
+    storage: mockStorage,
+    accountVault: vault,
+    httpClient: rlFastHttp,
+    rateLimitDelays: { globalMs: [1, 1, 1, 1, 1], routeMs: [1, 1, 1, 1, 1], jitterMs: 0, minGapMs: 0 },
+  });
+  const nrRunner = qsNoRelay._getOrCreateRunner(vault.getAccount('acc_ok'));
+  nrRunner.jobs.set('q_fail429', {
+    questId: 'q_fail429',
+    questName: 'The Game Awards',
+    taskType: 'WATCH_VIDEO',
+    isVideo: true,
+    targetSeconds: 29,
+    currentSeconds: 0,
+    enrolledAt: null,
+    status: 'enrolling',
+    completed: false,
+    abortController: new AbortController(),
+  });
+  nrRunner.jobs.set('q_sibling', {
+    questId: 'q_sibling',
+    questName: 'Marvels Iron Man Video',
+    taskType: 'WATCH_VIDEO',
+    isVideo: true,
+    targetSeconds: 179,
+    currentSeconds: 0,
+    enrolledAt: null,
+    status: 'queued',
+    completed: false,
+    abortController: new AbortController(),
+  });
+  await qsNoRelay._runSingleQuestJob(vault.getAccount('acc_ok'), nrRunner, nrRunner.jobs.get('q_fail429'), 0);
+  assert.strictEqual(nrRunner.jobs.get('q_fail429').status, 'error');
+  assert.strictEqual(nrRunner.jobs.get('q_sibling').status, 'queued', 'HTTP 429 global rate limit must NOT abort sibling queued quests');
+
+  qsRelay.destroy();
+  qsNoRelay.destroy();
   qs.destroy();
   assert.strictEqual(qs._autopilotTimer, null, 'destroy() must clear autopilot timer');
 
-  logPass('QuestService VN filter, unsupported Mini-Game guard, Autopilot & Webhook alerts');
+  logPass('QuestService VN filter, unsupported Mini-Game guard, Autopilot, Global 429 Backoff, Browser Relay & Webhook alerts');
 }
 
 async function testHttpRoutesInMemoryServer() {
@@ -653,6 +763,45 @@ async function testHttpRoutesInMemoryServer() {
     const badgeRes = await axios.get(`${baseUrl}/api/stream/badge-check`, { headers: authHeaders });
     assert.strictEqual(badgeRes.data.success, true);
     assert.strictEqual(badgeRes.data.analyticsEnabled, true);
+
+    // 5c. Quest Browser Relay routes (mobileHeaders in vn-probe-context, same-origin guard & /relay-response resolution)
+    const probeCtxRes = await axios.get(`${baseUrl}/api/quests/vn-probe-context`, { headers: authHeaders });
+    assert.strictEqual(probeCtxRes.data.success, true);
+    assert(probeCtxRes.data.headers?.Authorization, 'vn-probe-context must include desktop headers');
+    assert(probeCtxRes.data.mobileHeaders?.['X-Super-Properties'], 'vn-probe-context must include mobileHeaders');
+
+    let crossBlocked = false;
+    try {
+      await axios.post(
+        `${baseUrl}/api/quests/relay-response`,
+        { requestId: 'req_x', ok: true, status: 200 },
+        { headers: { Cookie: cookie, 'Sec-Fetch-Site': 'cross-site' } }
+      );
+    } catch (e) {
+      crossBlocked = e.response?.status === 403;
+    }
+    assert.strictEqual(crossBlocked, true, '/api/quests/relay-response must block cross-site requests');
+
+    let relayedReq = null;
+    ctx.questService.hasActiveRelayClients = () => true;
+    ctx.questService.onRelayRequest = (r) => {
+      relayedReq = r;
+      axios.post(
+        `${baseUrl}/api/quests/relay-response`,
+        { requestId: r.requestId, ok: true, status: 200, data: { accepted: true, enrolled_at: '2026-12-08T02:22:00Z' } },
+        { headers: authHeaders }
+      ).catch(() => {});
+    };
+    const relayAttempt = await ctx.questService._tryBrowserRelay({
+      method: 'POST',
+      url: 'https://discord.com/api/v9/quests/12345/enroll',
+      accountId: ctx.accountVault.accounts[0].id,
+      body: { location: 11 },
+      timeoutMs: 2000,
+    });
+    assert(relayedReq && relayedReq.requestId, 'Expected relay request broadcast');
+    assert.strictEqual(relayAttempt.ok, true);
+    assert.strictEqual(relayAttempt.response.data.enrolled_at, '2026-12-08T02:22:00Z');
 
     // 6. Boot auto-restore for non-admin user with activeStream.running + questAutopilot.enabled
     const StreamService = require('../services/streamService');

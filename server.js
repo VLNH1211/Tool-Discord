@@ -1010,6 +1010,24 @@ app.post('/api/quests/vn-direct-sync', async (req, res) => {
   }
 });
 
+app.post('/api/quests/relay-response', (req, res) => {
+  if (!enforceSameOriginNoStore(req, res)) return;
+  try {
+    const { requestId, ok, status, data, headers, errorMessage } = req.body || {};
+    const result = req.ctx.questService.submitRelayResult({
+      requestId,
+      ok,
+      status,
+      data,
+      headers,
+      errorMessage,
+    });
+    res.json({ success: true, ...result });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
 // --- QUEST AUTOPILOT 24/7 & DISCORD WEBHOOK ALERTS ---
 
 app.get('/api/quests/autopilot', (req, res) => {

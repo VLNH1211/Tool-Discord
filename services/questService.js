@@ -3,8 +3,21 @@ const crypto = require('crypto');
 const DiscordGatewayManager = require('./gateway');
 
 const DISCORD_API_BASE = 'https://discord.com/api/v9';
-const DEFAULT_DESKTOP_BUILD_NUMBER = 681930;
+const DEFAULT_DESKTOP_BUILD_NUMBER = 688956;
 const BUILD_REFRESH_TTL_MS = 6 * 60 * 60 * 1000;
+
+function createRateLimitBucket() {
+  return {
+    globalCooldownUntil: 0,
+    browserRelayPreferredUntil: 0,
+    consecutiveGlobal429: 0,
+    nextRequestAllowedAt: 0,
+    gateQueue: Promise.resolve(),
+  };
+}
+
+// Shared outbound-IP rate-limit state for all contexts/accounts hitting live Discord from this host process
+const SHARED_LIVE_IP_BUCKET = createRateLimitBucket();
 
 // Desktop Electron Client Profile (required by Discord for /quests/@me, /heartbeat, /enroll, /claim-reward)
 const DESKTOP_SUPER_PROPERTIES = {
@@ -170,6 +183,13 @@ class QuestService {
     this.apiBase = apiBase || DISCORD_API_BASE;
     this.http = httpClient || axios;
     this.createGateway = createGateway || (() => new DiscordGatewayManager());
+    this.hasActiveRelayClients =
+      typeof _ctorOpts.hasActiveRelayClients === 'function' ? _ctorOpts.hasActiveRelayClients : null;
+    this.onRelayRequest = typeof _ctorOpts.onRelayRequest === 'function' ? _ctorOpts.onRelayRequest : null;
+    this.pendingRelayRequests = new Map();
+    this._rateLimitDelays = _ctorOpts.rateLimitDelays || null;
+    this._isolatedRateLimitBucket = Boolean(_ctorOpts.isolatedRateLimitBucket);
+    this._instanceRateLimitBucket = createRateLimitBucket();
     this._autopilotTimer = null;
     this._autopilotRunning = false;
     this._autopilotAccountDelayMs =
@@ -1226,20 +1246,26 @@ class QuestService {
   }
 
   /**
-   * Build minimal CORS-safe headers so the user's browser (in Vietnam) can probe Discord directly.
+   * Build minimal CORS-safe headers so the user's browser (in Vietnam) can probe or relay Discord directly.
    */
   async getBrowserProbeContext(accountId = null) {
     const account = this._resolveVaultAccount(accountId);
     await this._ensureLatestBuildNumber();
     const propsB64 = Buffer.from(JSON.stringify(this.buildDesktopSuperProperties(account.id))).toString('base64');
+    const cleanAuth = this._cleanToken(account.token);
     return {
       accountId: account.id,
       username: account.username,
       regionMode: this.regionPrefs.regionMode,
       regionConfig: this.getRegionConfig(account.id),
       headers: {
-        Authorization: this._cleanToken(account.token),
+        Authorization: cleanAuth,
         'X-Super-Properties': propsB64,
+        'X-Discord-Locale': 'vi',
+      },
+      mobileHeaders: {
+        Authorization: cleanAuth,
+        'X-Super-Properties': MOBILE_SUPER_PROPERTIES_B64,
         'X-Discord-Locale': 'vi',
       },
     };
@@ -1379,11 +1405,15 @@ class QuestService {
 
     try {
       await this._ensureLatestBuildNumber();
-      const res = await this.http.get(`${this.apiBase}/quests/@me`, {
-        headers: this.getDesktopHeaders(account.token, account.id),
-        timeout: 12000,
-      });
+      const res = await this._getWithRateLimit(
+        `${this.apiBase}/quests/@me`,
+        this.getDesktopHeaders(account.token, account.id),
+        null,
+        `[@${account.username}] Fetch Quests`,
+        { accountId: account.id, maxAttempts: 3 }
+      );
 
+      if (!res) throw new Error('Quá trình tải bị hủy.');
       const payload = res.data || {};
       const { suspendedUntil, enrollBlockedUntil } =
         this._normalizeRestrictionsAndStopIfSuspended(account, runner, payload);
@@ -1878,25 +1908,352 @@ class QuestService {
     }
   }
 
-  async _postWithRateLimit(url, body, headers, signal, label) {
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      if (signal?.aborted || this._destroyed) return null;
+  _getRateLimitBucket() {
+    if (!this._isolatedRateLimitBucket && this.apiBase === DISCORD_API_BASE && this.http === axios) {
+      return SHARED_LIVE_IP_BUCKET;
+    }
+    return this._instanceRateLimitBucket;
+  }
+
+  _getHeaderIgnoreCase(headers, targetName) {
+    if (!headers || typeof headers !== 'object') return undefined;
+    const lowerTarget = String(targetName).toLowerCase();
+    for (const [k, v] of Object.entries(headers)) {
+      if (String(k).toLowerCase() === lowerTarget) {
+        return v;
+      }
+    }
+    return undefined;
+  }
+
+  _parseRetryAfterMs(headers = {}, data = {}) {
+    const candidatesMs = [];
+    const bodyRetry = Number(data?.retry_after);
+    if (Number.isFinite(bodyRetry) && bodyRetry > 0) {
+      candidatesMs.push(Math.ceil(bodyRetry * 1000));
+    }
+
+    const headerResetAfter = Number(this._getHeaderIgnoreCase(headers, 'x-ratelimit-reset-after'));
+    if (Number.isFinite(headerResetAfter) && headerResetAfter > 0) {
+      candidatesMs.push(Math.ceil(headerResetAfter * 1000));
+    }
+
+    const rawRetryHeader = this._getHeaderIgnoreCase(headers, 'retry-after');
+    if (rawRetryHeader !== undefined && rawRetryHeader !== null) {
+      const asNum = Number(rawRetryHeader);
+      if (Number.isFinite(asNum) && asNum > 0) {
+        candidatesMs.push(Math.ceil(asNum * 1000));
+      } else {
+        const parsedDateMs = Date.parse(String(rawRetryHeader));
+        if (Number.isFinite(parsedDateMs) && parsedDateMs > Date.now()) {
+          candidatesMs.push(parsedDateMs - Date.now());
+        }
+      }
+    }
+
+    return candidatesMs.length > 0 ? Math.max(...candidatesMs) : 0;
+  }
+
+  _parseRateLimitError(err, attempt = 1) {
+    const status = err?.response?.status ?? err?.status ?? null;
+    const data = err?.response?.data || {};
+    const headers = err?.response?.headers || {};
+    const msg = String(data?.message || err?.message || '');
+
+    const isRateLimit = status === 429 || /rate.?limit|exceeding global rate limits|exceeding our rate limits/i.test(msg);
+    const isGlobalHeader = String(this._getHeaderIgnoreCase(headers, 'x-ratelimit-global') || '').toLowerCase() === 'true';
+    const isGlobal =
+      Boolean(data?.global === true) ||
+      isGlobalHeader ||
+      /global rate limit|exceeding global rate limits|exceeding our rate limits frequently|temporarily.*blocked/i.test(msg);
+
+    const globalSchedule = this._rateLimitDelays?.globalMs || [25000, 45000, 75000, 120000, 180000];
+    const routeSchedule = this._rateLimitDelays?.routeMs || [5000, 12000, 25000, 45000, 75000];
+    const schedule = isGlobal ? globalSchedule : routeSchedule;
+    const scheduleMs = schedule[Math.min(Math.max(attempt - 1, 0), schedule.length - 1)] || 5000;
+    const headerOrBodyMs = this._parseRetryAfterMs(headers, data);
+    const jitterMs =
+      typeof this._rateLimitDelays?.jitterMs === 'number'
+        ? this._rateLimitDelays.jitterMs
+        : randomInt(1200, 3000);
+
+    // For real global IP limits, honor the longer of Discord Retry-After or backoff floor (capped at 5 min)
+    const baseMs = isRateLimit ? Math.max(headerOrBodyMs, scheduleMs) : 0;
+    const waitMs = isRateLimit ? Math.min(5 * 60 * 1000, baseMs + jitterMs) : 0;
+
+    return {
+      isRateLimit,
+      isGlobal,
+      status,
+      msg,
+      waitMs,
+    };
+  }
+
+  async _acquireRateLimitSlot(signal, { minGapMs = null } = {}) {
+    const bucket = this._getRateLimitBucket();
+    const defaultGap = this.apiBase === DISCORD_API_BASE && this.http === axios ? 380 : 0;
+    const gapMs = minGapMs !== null ? minGapMs : (this._rateLimitDelays?.minGapMs ?? defaultGap);
+
+    const run = async () => {
+      if (signal?.aborted || this._destroyed) return false;
+      const now = Date.now();
+      const targetAt = Math.max(now, bucket.globalCooldownUntil || 0, bucket.nextRequestAllowedAt || 0);
+      if (targetAt > now) {
+        const ok = await sleepAbortable(targetAt - now, signal);
+        if (!ok) return false;
+      }
+      bucket.nextRequestAllowedAt = Date.now() + gapMs;
+      return true;
+    };
+
+    const next = bucket.gateQueue.then(run, run);
+    bucket.gateQueue = next.catch(() => false);
+    return next;
+  }
+
+  _canUseBrowserRelay() {
+    if (this._destroyed || typeof this.onRelayRequest !== 'function') return false;
+    if (typeof this.hasActiveRelayClients === 'function' && !this.hasActiveRelayClients()) {
+      return false;
+    }
+    return true;
+  }
+
+  submitRelayResult(payload = {}) {
+    const requestId = String(payload?.requestId || '').trim();
+    if (!requestId) {
+      return { accepted: false, message: 'Thiếu requestId.' };
+    }
+    const pending = this.pendingRelayRequests.get(requestId);
+    if (!pending) {
+      return { accepted: false, duplicate: true };
+    }
+    this.pendingRelayRequests.delete(requestId);
+    clearTimeout(pending.timer);
+    if (pending.signal && pending.onAbort) {
+      try { pending.signal.removeEventListener('abort', pending.onAbort); } catch {}
+    }
+    pending.resolve(payload);
+    return { accepted: true };
+  }
+
+  async _tryBrowserRelay({ method = 'POST', url, accountId, useMobileProfile = false, body = null, label = '', signal = null, timeoutMs = null } = {}) {
+    if (!this._canUseBrowserRelay() || !accountId || !url || signal?.aborted) {
+      return { ok: false, skipped: true };
+    }
+
+    const effectiveTimeoutMs =
+      typeof timeoutMs === 'number'
+        ? timeoutMs
+        : (typeof this._rateLimitDelays?.relayTimeoutMs === 'number' ? this._rateLimitDelays.relayTimeoutMs : 9500);
+
+    const requestId = crypto.randomUUID();
+    const resPayload = await new Promise((resolve) => {
+      const cleanup = () => {
+        const entry = this.pendingRelayRequests.get(requestId);
+        if (entry) {
+          this.pendingRelayRequests.delete(requestId);
+          clearTimeout(entry.timer);
+          if (entry.signal && entry.onAbort) {
+            try { entry.signal.removeEventListener('abort', entry.onAbort); } catch {}
+          }
+        }
+      };
+
+      const onAbort = () => {
+        cleanup();
+        resolve({ aborted: true });
+      };
+
+      const timer = setTimeout(() => {
+        cleanup();
+        resolve({ timedOut: true });
+      }, Math.max(250, effectiveTimeoutMs));
+
+      if (signal) {
+        if (signal.aborted) {
+          clearTimeout(timer);
+          resolve({ aborted: true });
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      this.pendingRelayRequests.set(requestId, { resolve, timer, signal, onAbort });
       try {
-        return await this.http.post(url, body, { headers, timeout: 12000, signal });
+        this.onRelayRequest({
+          requestId,
+          accountId: String(accountId),
+          method: String(method).toUpperCase(),
+          url,
+          body,
+          useMobileProfile: Boolean(useMobileProfile),
+          label,
+        });
+      } catch (emitErr) {
+        cleanup();
+        resolve({ transportError: emitErr.message });
+      }
+    });
+
+    if (!resPayload || resPayload.aborted || resPayload.timedOut || resPayload.transportError || !resPayload.status) {
+      return { ok: false, fallbackToServer: true, timedOut: Boolean(resPayload?.timedOut) };
+    }
+
+    const status = Number(resPayload.status);
+    if (resPayload.ok || (status >= 200 && status < 300)) {
+      const bucket = this._getRateLimitBucket();
+      if (bucket.globalCooldownUntil > Date.now() || bucket.consecutiveGlobal429 > 0) {
+        bucket.browserRelayPreferredUntil = Math.max(bucket.browserRelayPreferredUntil, Date.now() + 8 * 60 * 1000);
+      }
+      return {
+        ok: true,
+        response: {
+          status,
+          data: resPayload.data || {},
+          headers: resPayload.headers || {},
+          _viaBrowserRelay: true,
+        },
+      };
+    }
+
+    const errMsg = resPayload.data?.message || resPayload.errorMessage || `Discord HTTP ${status}`;
+    const relayErr = new Error(errMsg);
+    relayErr.response = {
+      status,
+      data: resPayload.data || {},
+      headers: resPayload.headers || {},
+    };
+    relayErr._viaBrowserRelay = true;
+    return { ok: false, fallbackToServer: false, error: relayErr };
+  }
+
+  _makeQuestWaitHandler(runner, job) {
+    return ({ waitSecStr, isGlobal }) => {
+      job.lastMessage = isGlobal
+        ? `⏳ IP máy chủ dính giới hạn Discord (429) — đang đợi ${waitSecStr}s để tự chạy tiếp...`
+        : `⏳ Gặp giới hạn 429 — tạm nghỉ ${waitSecStr}s...`;
+      job.updatedAt = Date.now();
+      this._broadcastUpdate(runner);
+    };
+  }
+
+  async _getWithRateLimit(url, headers, signal, label, options = {}) {
+    return this._requestWithRateLimit('get', url, null, headers, signal, label, options);
+  }
+
+  async _postWithRateLimit(url, body, headers, signal, label, options = {}) {
+    return this._requestWithRateLimit('post', url, body, headers, signal, label, options);
+  }
+
+  async _requestWithRateLimit(method, url, body, headers, signal, label, options = {}) {
+    const maxAttempts = Math.max(1, Number(options.maxAttempts || 6));
+    const accountId = options.accountId || null;
+    const useMobileProfile = Boolean(options.useMobileProfile);
+    const onWaiting = typeof options.onWaiting === 'function' ? options.onWaiting : null;
+    const upperMethod = String(method || 'post').toUpperCase();
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (signal?.aborted || this._destroyed) return null;
+
+      const bucket = this._getRateLimitBucket();
+      const now = Date.now();
+      const serverIpBlocked = bucket.globalCooldownUntil > now || bucket.browserRelayPreferredUntil > now;
+
+      let directRelayAttempted = false;
+      try {
+        if (serverIpBlocked && accountId && this._canUseBrowserRelay()) {
+          directRelayAttempted = true;
+          const relayFirst = await this._tryBrowserRelay({
+            method: upperMethod,
+            url,
+            accountId,
+            useMobileProfile,
+            body,
+            label,
+            signal,
+          });
+          if (relayFirst.ok) {
+            return relayFirst.response;
+          }
+          if (relayFirst.error) {
+            throw relayFirst.error;
+          }
+        }
+
+        const slotOk = await this._acquireRateLimitSlot(signal);
+        if (!slotOk) return null;
+
+        if (upperMethod === 'GET') {
+          const res = await this.http.get(url, { headers, timeout: 12000, signal });
+          bucket.consecutiveGlobal429 = 0;
+          return res;
+        }
+        const res = await this.http.post(url, body, { headers, timeout: 12000, signal });
+        bucket.consecutiveGlobal429 = 0;
+        return res;
       } catch (err) {
         if (signal?.aborted || err.name === 'CanceledError' || err.code === 'ERR_CANCELED') {
           return null;
         }
-        const status = err.response?.status;
-        if (status === 429 && attempt < 3) {
-          const retrySec = Number(err.response?.data?.retry_after || 5);
-          const waitMs = Math.ceil(retrySec * 1000) + randomInt(1200, 2200);
-          this.log(`⏳ ${label} gặp rate-limit 429 -> tạm nghỉ ${(waitMs / 1000).toFixed(1)}s...`, 'WARN');
-          const ok = await sleepAbortable(waitMs, signal);
+
+        let activeErr = err;
+        let rl = this._parseRateLimitError(activeErr, attempt);
+        if (!rl.isRateLimit) {
+          throw activeErr;
+        }
+
+        if (rl.isGlobal) {
+          bucket.consecutiveGlobal429++;
+          bucket.globalCooldownUntil = Math.max(bucket.globalCooldownUntil || 0, Date.now() + rl.waitMs);
+          bucket.browserRelayPreferredUntil = Math.max(
+            bucket.browserRelayPreferredUntil || 0,
+            Date.now() + 8 * 60 * 1000
+          );
+        }
+
+        if (!activeErr._viaBrowserRelay && !directRelayAttempted && accountId && this._canUseBrowserRelay()) {
+          this.log(`🌐 ${label} gặp giới hạn 429 trên IP máy chủ -> chuyển qua trình duyệt Việt Nam...`, 'WARN');
+          const relayRes = await this._tryBrowserRelay({
+            method: upperMethod,
+            url,
+            accountId,
+            useMobileProfile,
+            body,
+            label,
+            signal,
+          });
+          if (relayRes.ok) {
+            this.log(`✅ ${label} đã vượt giới hạn 429 qua IP trình duyệt thành công!`, 'SUCCESS');
+            return relayRes.response;
+          }
+          if (relayRes.error) {
+            activeErr = relayRes.error;
+            rl = this._parseRateLimitError(activeErr, attempt);
+            if (!rl.isRateLimit) {
+              throw activeErr;
+            }
+          }
+        }
+
+        if (attempt < maxAttempts) {
+          const waitSecStr = (rl.waitMs / 1000).toFixed(1);
+          this.log(
+            `⏳ ${label} gặp rate-limit 429${rl.isGlobal ? ' (Global IP)' : ''} [lần ${attempt}/${maxAttempts}] -> tạm nghỉ ${waitSecStr}s...`,
+            'WARN'
+          );
+          if (onWaiting) {
+            try {
+              onWaiting({ waitMs: rl.waitMs, waitSecStr, attempt, maxAttempts, isGlobal: rl.isGlobal });
+            } catch {}
+          }
+          const ok = await sleepAbortable(rl.waitMs, signal);
           if (!ok) return null;
           continue;
         }
-        throw err;
+
+        throw activeErr;
       }
     }
     return null;
@@ -1944,7 +2301,11 @@ class QuestService {
           enrollBody,
           this.getDesktopHeaders(account.token, account.id),
           signal,
-          `[@${account.username}][${job.questName}] Enroll`
+          `[@${account.username}][${job.questName}] Enroll`,
+          {
+            accountId: account.id,
+            onWaiting: this._makeQuestWaitHandler(runner, job),
+          }
         );
         if (!enrollRes) {
           job.status = 'stopped';
@@ -2041,13 +2402,17 @@ class QuestService {
       } else {
         const status = err.response?.status;
         const msg = err.response?.data?.message || err.message;
+        const rl = this._parseRateLimitError(err, 1);
         await this._handleUnauthorizedAccount(account, status, msg);
         job.status = 'error';
-        job.error = msg;
-        job.lastMessage = `Lỗi: ${msg}`;
+        job.error = rl.isRateLimit
+          ? `${msg} (Lỗi giới hạn IP 429 tạm thời — chờ ít phút hoặc giữ tab web mở để trình duyệt tự relay qua IP Việt Nam)`
+          : msg;
+        job.lastMessage = `Lỗi: ${job.error}`;
         this.log(`❌ [@${account.username}] Lỗi khi cày "${job.questName}": ${msg}`, 'ERROR');
 
-        if (status === 403 || /suspend|ineligible|blocked/i.test(String(msg || ''))) {
+        // Only abort remaining quests on true account/quest bans (HTTP 403 / suspension), never on temporary HTTP 429 rate limits
+        if (!rl.isRateLimit && (status === 403 || /suspend|ineligible/i.test(String(msg || '')))) {
           this.stopQuests(account.id);
         }
       }
@@ -2098,7 +2463,12 @@ class QuestService {
             { timestamp: job.targetSeconds },
             headers,
             signal,
-            `[@${account.username}][${job.questName}] Video-Final`
+            `[@${account.username}][${job.questName}] Video-Final`,
+            {
+              accountId: account.id,
+              useMobileProfile: job.taskType === 'WATCH_VIDEO_ON_MOBILE',
+              onWaiting: this._makeQuestWaitHandler(runner, job),
+            }
           );
           if (!finalRes) return;
 
@@ -2139,7 +2509,12 @@ class QuestService {
           { timestamp: safeTimestamp },
           headers,
           signal,
-          `[@${account.username}][${job.questName}] Video`
+          `[@${account.username}][${job.questName}] Video`,
+          {
+            accountId: account.id,
+            useMobileProfile: job.taskType === 'WATCH_VIDEO_ON_MOBILE',
+            onWaiting: this._makeQuestWaitHandler(runner, job),
+          }
         );
         if (!res) return;
 
@@ -2224,13 +2599,18 @@ class QuestService {
 
         const prevSeconds = job.currentSeconds || 0;
         let res;
+        const hbOpts = {
+          accountId: account.id,
+          onWaiting: this._makeQuestWaitHandler(runner, job),
+        };
         try {
           res = await this._postWithRateLimit(
             `${this.apiBase}/quests/${job.questId}/heartbeat`,
             buildHeartbeatBody(false),
             headers,
             signal,
-            `[@${account.username}][${job.questName}] Heartbeat`
+            `[@${account.username}][${job.questName}] Heartbeat`,
+            hbOpts
           );
         } catch (hbErr) {
           if (
@@ -2244,7 +2624,8 @@ class QuestService {
               buildHeartbeatBody(false),
               headers,
               signal,
-              `[@${account.username}][${job.questName}] Heartbeat`
+              `[@${account.username}][${job.questName}] Heartbeat`,
+              hbOpts
             );
           } else {
             throw hbErr;
@@ -2297,13 +2678,16 @@ class QuestService {
       }
     } finally {
       if (signal.aborted && !job.completed && heartbeatsSent > 0 && !this._destroyed) {
-        try {
-          await this.http.post(
-            `${this.apiBase}/quests/${job.questId}/heartbeat`,
-            buildHeartbeatBody(true),
-            { headers, timeout: 5000 }
-          );
-        } catch {}
+        const bucket = this._getRateLimitBucket();
+        if (!(bucket.globalCooldownUntil > Date.now())) {
+          try {
+            await this.http.post(
+              `${this.apiBase}/quests/${job.questId}/heartbeat`,
+              buildHeartbeatBody(true),
+              { headers, timeout: 5000 }
+            );
+          } catch {}
+        }
       }
       await this._syncQuestGatewayPresence(account, runner).catch(() => {});
     }
@@ -2357,11 +2741,17 @@ class QuestService {
     if (!questId) throw new Error('Thiếu Quest ID để nhận thưởng.');
 
     try {
-      const res = await this.http.post(
+      const res = await this._postWithRateLimit(
         `${this.apiBase}/quests/${questId}/claim-reward`,
         { platform: 0, location: 11 },
-        { headers: this.getDesktopHeaders(account.token, account.id), timeout: 12000 }
+        this.getDesktopHeaders(account.token, account.id),
+        null,
+        `[@${account.username}] Claim Quest ${questId}`,
+        { accountId: account.id, maxAttempts: 4 }
       );
+      if (!res) {
+        return { success: false, message: 'Yêu cầu nhận thưởng đã bị hủy.' };
+      }
       await this._updateSyncedQuestUserStatus(
         account.id,
         questId,
@@ -2571,9 +2961,17 @@ class QuestService {
         }
 
         try {
+          const bucket = this._getRateLimitBucket();
+          if (bucket.globalCooldownUntil > Date.now()) {
+            const waitSec = Math.ceil((bucket.globalCooldownUntil - Date.now()) / 1000);
+            this.log(`⏸️ [Autopilot] Tạm dừng quét các acc còn lại do Discord IP đang cooldown ${waitSec}s...`, 'WARN');
+            break;
+          }
+
           const fetched = await this.fetchQuestsForAccount(acc.id);
           if (!fetched?.success) {
             summary.errors++;
+            if (fetched?.status === 429) break;
             continue;
           }
 
@@ -2655,6 +3053,14 @@ class QuestService {
         runner.questGateway = null;
       }
     }
+    for (const pending of this.pendingRelayRequests.values()) {
+      clearTimeout(pending.timer);
+      if (pending.signal && pending.onAbort) {
+        try { pending.signal.removeEventListener('abort', pending.onAbort); } catch {}
+      }
+      try { pending.resolve({ aborted: true }); } catch {}
+    }
+    this.pendingRelayRequests.clear();
     this.runners.clear();
     this.questCatalogCache.clear();
     this.syncedQuestsByAccount.clear();

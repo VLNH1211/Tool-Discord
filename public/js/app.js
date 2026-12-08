@@ -36,6 +36,8 @@ class App {
     this._questRefreshDebounce = null;
     this._questLoadSeq = 0;
     this._lastVnProbeByAccount = new Map();
+    this._questRelayContextCache = new Map();
+    this._tabRelayNonce = Math.random().toString(36).slice(2) + '_' + Date.now();
     this.lastVnProbeState = null;
     this.questRegionConfig = { regionMode: 'vn_only', hasVnAllowlist: false, vnAllowedCount: 0, vnBlockedCount: 0 };
     this.steamPollInterval = null;
@@ -185,6 +187,7 @@ class App {
       this.eventSource.close();
       this.eventSource = null;
     }
+    this._questRelayContextCache.clear();
     if (this.steamPollInterval) {
       clearInterval(this.steamPollInterval);
       this.steamPollInterval = null;
@@ -519,6 +522,10 @@ class App {
       this.handleQuestUpdate(JSON.parse(e.data));
     });
 
+    this.eventSource.addEventListener('quest_relay_request', (e) => {
+      this.handleQuestRelayRequest(JSON.parse(e.data));
+    });
+
     this.eventSource.addEventListener('purge_status', (e) => {
       this.updatePurgeUI(JSON.parse(e.data));
     });
@@ -528,6 +535,7 @@ class App {
     });
 
     this.eventSource.addEventListener('accounts_update', (e) => {
+      this._questRelayContextCache.clear();
       this.accounts = JSON.parse(e.data);
       this.renderAccountsVault();
       this.updateOnboardingBanner();
@@ -2908,6 +2916,114 @@ class App {
         error: err?.message || 'Blocked by browser shield'
       };
       return null;
+    }
+  }
+
+  async getQuestRelayProbeContext(accountId) {
+    const key = String(accountId || '');
+    const cached = this._questRelayContextCache.get(key);
+    if (cached && Date.now() - cached.fetchedAt < 4 * 60 * 1000) {
+      return cached.probe;
+    }
+    const probeRes = await fetch(`/api/quests/vn-probe-context?accountId=${encodeURIComponent(key)}`, {
+      credentials: 'same-origin',
+      cache: 'no-store'
+    });
+    if (!probeRes.ok) return null;
+    const probe = await probeRes.json();
+    if (!probe?.success || !probe?.headers?.Authorization) return null;
+    this._questRelayContextCache.set(key, { fetchedAt: Date.now(), probe });
+    return probe;
+  }
+
+  async _claimQuestRelayRequest(requestId) {
+    const lockKey = `samurai_qrelay_${requestId}`;
+    const claimLocal = () => {
+      try {
+        if (localStorage.getItem(lockKey)) return false;
+        localStorage.setItem(lockKey, this._tabRelayNonce);
+        setTimeout(() => { try { localStorage.removeItem(lockKey); } catch {} }, 25000);
+        return localStorage.getItem(lockKey) === this._tabRelayNonce;
+      } catch {
+        return true;
+      }
+    };
+    if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+      return navigator.locks.request('samurai_qrelay_coord', async () => claimLocal());
+    }
+    return claimLocal();
+  }
+
+  async handleQuestRelayRequest(reqSpec) {
+    if (!reqSpec?.requestId || !reqSpec?.accountId || !reqSpec?.url) return;
+    if (!String(reqSpec.url).startsWith('https://discord.com/api/')) return;
+
+    const claimed = await this._claimQuestRelayRequest(reqSpec.requestId);
+    if (!claimed) return;
+
+    const postRelayResult = async (payload) => {
+      try {
+        await fetch('/api/quests/relay-response', {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestId: reqSpec.requestId, ...payload })
+        });
+      } catch {}
+    };
+
+    try {
+      const probe = await this.getQuestRelayProbeContext(reqSpec.accountId);
+      if (!probe) {
+        await postRelayResult({ ok: false, status: 0, errorMessage: 'Missing relay probe headers' });
+        return;
+      }
+
+      const method = String(reqSpec.method || 'POST').toUpperCase();
+      const baseHeaders = reqSpec.useMobileProfile && probe.mobileHeaders ? probe.mobileHeaders : probe.headers;
+      const discordRes = await fetch(reqSpec.url, {
+        method,
+        mode: 'cors',
+        credentials: 'omit',
+        cache: 'no-store',
+        headers: {
+          ...baseHeaders,
+          ...(method !== 'GET' ? { 'Content-Type': 'application/json' } : {})
+        },
+        ...(method !== 'GET' && reqSpec.body !== undefined ? { body: JSON.stringify(reqSpec.body) } : {})
+      });
+
+      let resData = {};
+      try {
+        const rawText = await discordRes.text();
+        if (rawText) resData = JSON.parse(rawText);
+      } catch {}
+
+      if (discordRes.status === 401) {
+        this._questRelayContextCache.delete(String(reqSpec.accountId));
+      }
+
+      const exposedHeaders = {};
+      const retryAfter = discordRes.headers.get('retry-after');
+      const resetAfter = discordRes.headers.get('x-ratelimit-reset-after');
+      const isGlobalHdr = discordRes.headers.get('x-ratelimit-global');
+      if (retryAfter) exposedHeaders['retry-after'] = retryAfter;
+      if (resetAfter) exposedHeaders['x-ratelimit-reset-after'] = resetAfter;
+      if (isGlobalHdr) exposedHeaders['x-ratelimit-global'] = isGlobalHdr;
+
+      await postRelayResult({
+        ok: discordRes.ok,
+        status: discordRes.status,
+        data: resData,
+        headers: exposedHeaders
+      });
+    } catch (err) {
+      await postRelayResult({
+        ok: false,
+        status: 0,
+        errorMessage: err?.message || 'Browser CORS relay blocked'
+      });
     }
   }
 

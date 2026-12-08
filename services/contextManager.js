@@ -49,6 +49,8 @@ class UserContext {
       webhookService: this.webhookService,
       initialQuestPrefs: userRecord.runtimePrefs?.questPrefs || {},
       initialAutopilotPrefs: userRecord.runtimePrefs?.questAutopilot || {},
+      hasActiveRelayClients: () => Boolean(this.taskManager?.sseClients?.size > 0),
+      onRelayRequest: (payload) => this.taskManager.broadcastEvent('quest_relay_request', payload),
       onStatusChange: (payload) => this.taskManager.broadcastEvent('quest_update', payload),
       onLog: (msg, level = 'INFO') => this.taskManager.addLog(msg, level)
     });
