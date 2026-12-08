@@ -57,39 +57,66 @@ class DiscordClient {
     };
   }
 
-  /**
-   * Fetch current user profile and analytics_token
-   */
-  async getCurrentUser(userToken) {
-    try {
-      const response = await axios.get(`${DISCORD_API_BASE}/users/@me?with_analytics_token=true`, {
-        headers: this.getHeaders(userToken),
-        timeout: 10000
-      });
-
-      return {
-        success: true,
-        data: response.data
-      };
-    } catch (error) {
-      const status = error.response ? error.response.status : null;
-      const data = error.response ? error.response.data : null;
-      let message = error.message;
-
-      if (status === 401) {
-        message = 'Invalid Discord Token or token has expired.';
-      } else if (status === 429) {
-        message = `Rate limited by Discord. Retry after ${data?.retry_after || 'a few'} seconds.`;
-      } else if (data && data.message) {
-        message = data.message;
+  _parseRetryAfterSeconds(response) {
+    if (!response) return null;
+    const bodyRetry = Number(response.data?.retry_after);
+    if (Number.isFinite(bodyRetry) && bodyRetry > 0) return bodyRetry;
+    const headers = response.headers || {};
+    for (const key of Object.keys(headers)) {
+      const lk = key.toLowerCase();
+      if (lk === 'retry-after' || lk === 'x-ratelimit-reset-after') {
+        const val = Number(headers[key]);
+        if (Number.isFinite(val) && val > 0) return val;
       }
+    }
+    return null;
+  }
 
-      return {
-        success: false,
-        status,
-        message,
-        data
-      };
+  /**
+   * Fetch current user profile and analytics_token (with short-429 retry)
+   */
+  async getCurrentUser(userToken, options = {}) {
+    const maxAttempts = Math.max(1, Number(options.maxAttempts || 2));
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const response = await axios.get(`${DISCORD_API_BASE}/users/@me?with_analytics_token=true`, {
+          headers: this.getHeaders(userToken),
+          timeout: 10000
+        });
+
+        return {
+          success: true,
+          data: response.data
+        };
+      } catch (error) {
+        const status = error.response ? error.response.status : null;
+        const data = error.response ? error.response.data : null;
+        const retrySec = status === 429 ? this._parseRetryAfterSeconds(error.response) : null;
+
+        if (status === 429 && attempt < maxAttempts && retrySec !== null && retrySec <= 6) {
+          await new Promise((r) => setTimeout(r, Math.ceil(retrySec * 1000) + 600));
+          continue;
+        }
+
+        let message = error.message;
+        if (status === 401) {
+          message = 'Invalid Discord Token or token has expired.';
+        } else if (status === 429) {
+          const secLabel = retrySec ? Math.ceil(retrySec) : 'a few';
+          message = `Rate limited by Discord. Retry after ${secLabel} seconds.`;
+        } else if (data && data.message) {
+          message = data.message;
+        }
+
+        return {
+          success: false,
+          status,
+          retryAfter: retrySec,
+          message,
+          data
+        };
+      }
     }
   }
 

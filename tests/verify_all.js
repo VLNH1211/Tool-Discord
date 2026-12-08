@@ -803,6 +803,77 @@ async function testHttpRoutesInMemoryServer() {
     assert.strictEqual(relayAttempt.ok, true);
     assert.strictEqual(relayAttempt.response.data.enrolled_at, '2026-12-08T02:22:00Z');
 
+    // 5d. Token 429 Browser-Verify fallback (/api/auth/login & /api/accounts/verify)
+    const mockQaGetCurrentUser = discordClient.getCurrentUser;
+    discordClient.getCurrentUser = async () => ({
+      success: false,
+      status: 429,
+      retryAfter: 25,
+      message: 'Rate limited by Discord. Retry after 25 seconds.',
+    });
+
+    const newUid = '123456789012345678';
+    const realFormatTok = `${Buffer.from(newUid, 'utf8').toString('base64')}.XTest1.SigFake99`;
+
+    let login429Res = null;
+    try {
+      await axios.post(`${baseUrl}/api/auth/login`, { token: realFormatTok, label: 'Acc Mới' }, { headers: authHeaders });
+    } catch (e) {
+      login429Res = e.response;
+    }
+    assert.strictEqual(login429Res?.status, 429);
+    assert.strictEqual(login429Res?.data?.canBrowserVerify, true, '429 login must return canBrowserVerify=true + superPropertiesB64');
+    assert(login429Res?.data?.superPropertiesB64, 'Expected superPropertiesB64 for direct browser verify');
+
+    // Mismatched profile ID vs token leading segment must be rejected
+    let mismatchRejected = false;
+    try {
+      await axios.post(
+        `${baseUrl}/api/auth/login`,
+        {
+          token: realFormatTok,
+          label: 'Acc Fake',
+          browserProfile: { id: '999999999999999999', username: 'spoofed' },
+        },
+        { headers: authHeaders }
+      );
+    } catch (e) {
+      mismatchRejected = e.response?.status === 429;
+    }
+    assert.strictEqual(mismatchRejected, true, 'Mismatched token vs browserProfile.id must be rejected');
+
+    // Matching browserProfile saves cleanly even while server IP hits 429
+    const loginFallbackOk = await axios.post(
+      `${baseUrl}/api/auth/login`,
+      {
+        token: realFormatTok,
+        label: 'Acc Mới',
+        browserProfile: { id: newUid, username: 'fresh_vn_user', analytics_token: 'ana_vn_1' },
+      },
+      { headers: authHeaders }
+    );
+    assert.strictEqual(loginFallbackOk.data.success, true);
+    assert.strictEqual(loginFallbackOk.data.profile.username, 'fresh_vn_user');
+
+    // /api/accounts/verify uses browser GET relay automatically when server IP returns 429
+    ctx.questService.onRelayRequest = (r) => {
+      axios.post(
+        `${baseUrl}/api/quests/relay-response`,
+        {
+          requestId: r.requestId,
+          ok: true,
+          status: 200,
+          data: { id: r.accountId === ctx.accountVault.accounts[0].id ? '999000111' : newUid, username: 'relayed_user', analytics_token: 'ana_ok' },
+        },
+        { headers: authHeaders }
+      ).catch(() => {});
+    };
+    const verifyRelayRes = await axios.post(`${baseUrl}/api/accounts/verify`, {}, { headers: authHeaders });
+    assert.strictEqual(verifyRelayRes.data.success, true);
+    assert.strictEqual(verifyRelayRes.data.summary.valid, 2, 'Both Vault tokens must verify cleanly via browser relay when server hits 429');
+
+    discordClient.getCurrentUser = mockQaGetCurrentUser;
+
     // 6. Boot auto-restore for non-admin user with activeStream.running + questAutopilot.enabled
     const StreamService = require('../services/streamService');
     const origStartStream = StreamService.prototype.startStream;

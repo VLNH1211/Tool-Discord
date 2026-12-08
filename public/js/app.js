@@ -605,12 +605,66 @@ class App {
     }
 
     try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: cleanToken, label: label || 'Tài khoản chính' })
-      });
-      const data = await res.json();
+      const submitLogin = async (browserProfile = null) => {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            token: cleanToken,
+            label: label || 'Tài khoản chính',
+            ...(browserProfile ? { browserProfile } : {})
+          })
+        });
+        const data = await res.json();
+        return { res, data };
+      };
+
+      let { res, data } = await submitLogin(null);
+
+      // If Render server IP hit Discord 429, verify /users/@me directly from the user's clean browser IP via CORS
+      if (!data.success && (res.status === 429 || data.canBrowserVerify)) {
+        if (alertBox) {
+          alertBox.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#ffae00]/12 border-[#ffae00]/45 text-[#ffdf85] block mb-2';
+          alertBox.textContent = '🌐 Server Render đang dính giới hạn 429 — đang tự xác thực trực tiếp qua IP Việt Nam trên trình duyệt...';
+        }
+        try {
+          const discordHeaders = {
+            Authorization: cleanToken,
+            'X-Discord-Locale': 'vi',
+            ...(data.superPropertiesB64 ? { 'X-Super-Properties': data.superPropertiesB64 } : {})
+          };
+          const dRes = await fetch('https://discord.com/api/v9/users/@me?with_analytics_token=true', {
+            method: 'GET',
+            mode: 'cors',
+            credentials: 'omit',
+            cache: 'no-store',
+            headers: discordHeaders
+          });
+          if (dRes.status === 401) {
+            data = { success: false, status: 401, message: 'Token không hợp lệ hoặc đã hết hạn (Mã 401).' };
+          } else if (dRes.ok) {
+            const browserProfile = await dRes.json();
+            if (browserProfile?.id) {
+              ({ res, data } = await submitLogin(browserProfile));
+            }
+          } else {
+            let errJson = {};
+            try { errJson = await dRes.json(); } catch {}
+            data = {
+              success: false,
+              status: dRes.status,
+              message: errJson.message || `Discord HTTP ${dRes.status}`
+            };
+          }
+        } catch (browserErr) {
+          data = {
+            success: false,
+            message: `IP Render dính 429 và trình duyệt chưa gọi trực tiếp được discord.com (${browserErr.message}). Hãy thử tắt AdBlock/Shield hoặc đợi 1 phút.`
+          };
+        }
+      }
 
       if (data.requireWebAuth) {
         this.showAuthGate();
