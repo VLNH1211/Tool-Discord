@@ -186,6 +186,10 @@ class QuestService {
     this.hasActiveRelayClients =
       typeof _ctorOpts.hasActiveRelayClients === 'function' ? _ctorOpts.hasActiveRelayClients : null;
     this.onRelayRequest = typeof _ctorOpts.onRelayRequest === 'function' ? _ctorOpts.onRelayRequest : null;
+    this.preferBrowserRelay =
+      typeof _ctorOpts.preferBrowserRelay === 'boolean'
+        ? _ctorOpts.preferBrowserRelay
+        : Boolean(process.env.RENDER || process.env.CLOUD_SAFE_MODE === 'true');
     this.pendingRelayRequests = new Map();
     this._rateLimitDelays = _ctorOpts.rateLimitDelays || null;
     this._isolatedRateLimitBucket = Boolean(_ctorOpts.isolatedRateLimitBucket);
@@ -2159,11 +2163,12 @@ class QuestService {
 
       const bucket = this._getRateLimitBucket();
       const now = Date.now();
-      const serverIpBlocked = bucket.globalCooldownUntil > now || bucket.browserRelayPreferredUntil > now;
+      const shouldPreferRelay =
+        this.preferBrowserRelay || bucket.globalCooldownUntil > now || bucket.browserRelayPreferredUntil > now;
 
       let directRelayAttempted = false;
       try {
-        if (serverIpBlocked && accountId && this._canUseBrowserRelay()) {
+        if (shouldPreferRelay && accountId && this._canUseBrowserRelay()) {
           directRelayAttempted = true;
           const relayFirst = await this._tryBrowserRelay({
             method: upperMethod,
@@ -2919,6 +2924,13 @@ class QuestService {
     }
     if (this._autopilotRunning) {
       return { skipped: true, reason: 'already_running' };
+    }
+    if (this.preferBrowserRelay && !this._canUseBrowserRelay()) {
+      this.log(
+        '🛡️ [Autopilot] Tạm bỏ qua quét ngầm từ IP Render (trình duyệt đang đóng) để tránh Discord reset Token 401 — giữ tab web mở hoặc chạy Local (Chay_Tool_May_Tinh.bat) để cày 24/7 an toàn.',
+        'WARN'
+      );
+      return { skipped: true, reason: 'cloud_ip_guard_no_browser' };
     }
     this._autopilotRunning = true;
     this.autopilot.scanning = true;

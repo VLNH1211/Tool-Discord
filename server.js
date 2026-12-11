@@ -54,10 +54,19 @@ app.get('/ping', (req, res) => {
   res.send('pong');
 });
 
+function isCloudHosting() {
+  return Boolean(process.env.RENDER || process.env.CLOUD_SAFE_MODE === 'true');
+}
+
 app.get('/api/auth/web/config', async (req, res) => {
   try {
     const config = await authService.getPublicConfig();
-    res.json({ success: true, ...config });
+    res.json({
+      success: true,
+      ...config,
+      isCloudHost: isCloudHosting(),
+      superPropertiesB64: discordClient.superPropertiesB64,
+    });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -210,7 +219,9 @@ app.get('/api/status', (req, res) => {
     autoResponder: gateway.getAutoResponderSettings(),
     accounts: accountVault.getAccounts(),
     steam: steamBooster.getStatus(),
-    totalGamesLoaded: detectables.getAllGames().length
+    totalGamesLoaded: detectables.getAllGames().length,
+    isCloudHost: isCloudHosting(),
+    superPropertiesB64: discordClient.superPropertiesB64,
   });
 });
 
@@ -252,19 +263,27 @@ function sanitizeAndValidateBrowserProfile(cleanToken, rawProfile) {
     discriminator: rawProfile.discriminator ? String(rawProfile.discriminator) : '0',
     avatar: rawProfile.avatar ? String(rawProfile.avatar).slice(0, 128) : null,
     analytics_token: rawProfile.analytics_token ? String(rawProfile.analytics_token) : null,
+    email: rawProfile.email ? String(rawProfile.email).slice(0, 128) : null,
+    phone: rawProfile.phone ? String(rawProfile.phone).slice(0, 32) : null,
+    verified: rawProfile.verified !== undefined ? Boolean(rawProfile.verified) : null,
   };
 }
 
 async function resolveCurrentUserWithFallback(ctx, token, { accountId = null, browserProfile = null } = {}) {
-  const result = await discordClient.getCurrentUser(token);
-  if (result.success) {
-    return result;
+  // Fast-path: caller already verified /users/@me directly from clean browser IP (avoids Render IP touch)
+  if (browserProfile) {
+    const verified = sanitizeAndValidateBrowserProfile(token, browserProfile);
+    if (verified) {
+      return { success: true, data: verified, viaBrowserVerify: true };
+    }
+    return {
+      success: false,
+      status: 400,
+      message: 'Dữ liệu xác thực trình duyệt không khớp với Token Discord.',
+    };
   }
 
-  const isRateLimit = result.status === 429 || /rate.?limit/i.test(String(result.message || ''));
-
-  // 1. Existing Vault account: transparently relay /users/@me through connected browser's Vietnam IP
-  if (isRateLimit && accountId && ctx?.questService?._canUseBrowserRelay()) {
+  const relayExistingViaBrowser = async () => {
     const relay = await ctx.questService._tryBrowserRelay({
       method: 'GET',
       url: 'https://discord.com/api/v9/users/@me?with_analytics_token=true',
@@ -284,14 +303,24 @@ async function resolveCurrentUserWithFallback(ctx, token, { accountId = null, br
         data: relay.error.response.data,
       };
     }
+    return null;
+  };
+
+  // On cloud hosting, relay existing Vault account checks via connected browser IP first
+  if (isCloudHosting() && accountId && ctx?.questService?._canUseBrowserRelay()) {
+    const relayedFirst = await relayExistingViaBrowser();
+    if (relayedFirst) return relayedFirst;
   }
 
-  // 2. Newly pasted token while server IP is 429-limited: accept browser-verified Discord /users/@me payload matching token ID
-  if (isRateLimit && browserProfile) {
-    const verified = sanitizeAndValidateBrowserProfile(token, browserProfile);
-    if (verified) {
-      return { success: true, data: verified, viaBrowserVerify: true };
-    }
+  const result = await discordClient.getCurrentUser(token);
+  if (result.success) {
+    return result;
+  }
+
+  const isRateLimit = result.status === 429 || /rate.?limit/i.test(String(result.message || ''));
+  if (isRateLimit && accountId && ctx?.questService?._canUseBrowserRelay()) {
+    const relayedFallback = await relayExistingViaBrowser();
+    if (relayedFallback) return relayedFallback;
   }
 
   return result;
@@ -329,7 +358,7 @@ app.post('/api/auth/login', async (req, res) => {
     const profile = result.data;
     const analyticsToken = profile.analytics_token;
     if (result.viaBrowserVerify) {
-      taskManager.addLog(`🌐 Server IP đang bị Discord giới hạn 429 -> đã xác thực Token @${profile.username} qua trình duyệt Việt Nam!`, 'INFO');
+      taskManager.addLog(`🌐 Đã xác thực Token @${profile.username} trực tiếp qua IP sạch của trình duyệt (tránh IP cloud Render)!`, 'INFO');
     }
 
     if (!analyticsToken) {
@@ -872,12 +901,42 @@ app.post('/api/servers/leave-batch', async (req, res) => {
 
 // --- SECURITY & DEVICE SESSIONS ---
 
+async function fetchSecurityResourceWithRelay(ctx, url, clientMethod, token, extractData = (d) => d) {
+  const activeAccId = ctx.accountVault?.getActiveAccount()?.id || null;
+  if (isCloudHosting() && activeAccId && ctx.questService?._canUseBrowserRelay()) {
+    const relay = await ctx.questService._tryBrowserRelay({
+      method: 'GET',
+      url,
+      accountId: activeAccId,
+      label: `Security Audit (${url.split('/').pop()})`,
+      timeoutMs: 9000,
+    });
+    if (relay.ok) {
+      return { success: true, data: extractData(relay.response?.data), viaBrowserRelay: true };
+    }
+    if (relay.error?.response) {
+      return {
+        success: false,
+        message: relay.error.response.data?.message || relay.error.message,
+        status: relay.error.response.status,
+      };
+    }
+  }
+  return clientMethod(token);
+}
+
 app.get('/api/security/sessions', async (req, res) => {
   const { taskManager } = req.ctx;
   if (!taskManager.user.token) {
     return res.status(401).json({ success: false, message: 'Chưa gắn Discord Token.' });
   }
-  const result = await discordClient.getAuthSessions(taskManager.user.token);
+  const result = await fetchSecurityResourceWithRelay(
+    req.ctx,
+    'https://discord.com/api/v9/users/@me/sessions',
+    discordClient.getAuthSessions.bind(discordClient),
+    taskManager.user.token,
+    (d) => d?.user_sessions || d || []
+  );
   res.json(result);
 });
 
@@ -886,7 +945,13 @@ app.get('/api/security/oauth', async (req, res) => {
   if (!taskManager.user.token) {
     return res.status(401).json({ success: false, message: 'Chưa gắn Discord Token.' });
   }
-  const result = await discordClient.getOAuthTokens(taskManager.user.token);
+  const result = await fetchSecurityResourceWithRelay(
+    req.ctx,
+    'https://discord.com/api/v9/oauth2/tokens',
+    discordClient.getOAuthTokens.bind(discordClient),
+    taskManager.user.token,
+    (d) => d || []
+  );
   res.json(result);
 });
 

@@ -8,6 +8,10 @@ const { QuestService } = require('./questService');
 const { WebhookService } = require('./webhookService');
 const discordClient = require('./discordClient');
 
+function isCloudSafeMode() {
+  return Boolean(process.env.RENDER || process.env.CLOUD_SAFE_MODE === 'true');
+}
+
 class UserContext {
   constructor(userRecord) {
     this.webUserId = userRecord.id;
@@ -116,6 +120,21 @@ class UserContext {
       if (!activeAcc || !activeAcc.token) return false;
 
       if (this.taskManager.user.token === activeAcc.token && this.taskManager.user.analyticsToken) {
+        return true;
+      }
+
+      // On cloud hosting when idle (no unattended task auto-resume), hydrate UI from cached Vault record without calling Discord from datacenter IP
+      if (isCloudSafeMode() && !autoResumeTasks && activeAcc.userId && activeAcc.username && activeAcc.tokenStatus !== 'expired') {
+        this.taskManager.setUser(activeAcc.token, null, {
+          id: activeAcc.userId,
+          username: activeAcc.username,
+          global_name: activeAcc.global_name || activeAcc.username,
+          avatar: activeAcc.avatar || null,
+          email: activeAcc.email || null,
+          phone: activeAcc.phone || null,
+          verified: activeAcc.verified ?? null,
+        });
+        this.taskManager.broadcastEvent('accounts_update', this.accountVault.getAccounts());
         return true;
       }
 

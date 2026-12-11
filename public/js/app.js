@@ -40,6 +40,8 @@ class App {
     this._tabRelayNonce = Math.random().toString(36).slice(2) + '_' + Date.now();
     this.lastVnProbeState = null;
     this.questRegionConfig = { regionMode: 'vn_only', hasVnAllowlist: false, vnAllowedCount: 0, vnBlockedCount: 0 };
+    this.isCloudHost = !['localhost', '127.0.0.1'].includes(window.location.hostname);
+    this.desktopSuperPropertiesB64 = null;
     this.steamPollInterval = null;
     this.dashboardInitialized = false;
 
@@ -118,6 +120,8 @@ class App {
       const res = await fetch('/api/auth/web/config');
       const cfg = await res.json();
       this.webAuthConfig = cfg;
+      if (typeof cfg.isCloudHost === 'boolean') this.isCloudHost = cfg.isCloudHost;
+      if (cfg.superPropertiesB64) this.desktopSuperPropertiesB64 = cfg.superPropertiesB64;
 
       if (loadingEl) loadingEl.classList.add('hidden');
 
@@ -559,6 +563,8 @@ class App {
         return;
       }
       const data = await res.json();
+      if (typeof data.isCloudHost === 'boolean') this.isCloudHost = data.isCloudHost;
+      if (data.superPropertiesB64) this.desktopSuperPropertiesB64 = data.superPropertiesB64;
       if (data.webUser) {
         this.webUser = data.webUser;
         this.storageMode = data.storageMode || this.storageMode;
@@ -580,6 +586,46 @@ class App {
       this.updateOnboardingBanner();
     } catch (e) {
       console.warn('Status fetch error:', e);
+    }
+  }
+
+  async verifyTokenInBrowser(cleanToken, superPropsB64 = null) {
+    try {
+      const discordHeaders = {
+        Authorization: cleanToken,
+        'X-Discord-Locale': 'vi',
+        ...(superPropsB64 ? { 'X-Super-Properties': superPropsB64 } : {})
+      };
+      const dRes = await fetch('https://discord.com/api/v9/users/@me?with_analytics_token=true', {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
+        cache: 'no-store',
+        headers: discordHeaders
+      });
+      if (dRes.status === 401) {
+        return { ok: false, status: 401, message: 'Token không hợp lệ hoặc đã hết hạn (Mã 401).' };
+      }
+      if (dRes.ok) {
+        const profile = await dRes.json();
+        if (profile?.id) {
+          return { ok: true, profile };
+        }
+        return { ok: false, status: dRes.status, message: 'Dữ liệu hồ sơ Discord không hợp lệ.' };
+      }
+      let errJson = {};
+      try { errJson = await dRes.json(); } catch {}
+      return {
+        ok: false,
+        status: dRes.status,
+        message: errJson.message || `Discord HTTP ${dRes.status}`
+      };
+    } catch (browserErr) {
+      return {
+        ok: false,
+        networkError: true,
+        message: browserErr.message
+      };
     }
   }
 
@@ -621,48 +667,56 @@ class App {
         return { res, data };
       };
 
-      let { res, data } = await submitLogin(null);
+      let res = null;
+      let data = null;
 
-      // If Render server IP hit Discord 429, verify /users/@me directly from the user's clean browser IP via CORS
-      if (!data.success && (res.status === 429 || data.canBrowserVerify)) {
-        if (alertBox) {
-          alertBox.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#ffae00]/12 border-[#ffae00]/45 text-[#ffdf85] block mb-2';
-          alertBox.textContent = '🌐 Server Render đang dính giới hạn 429 — đang tự xác thực trực tiếp qua IP Việt Nam trên trình duyệt...';
-        }
-        try {
-          const discordHeaders = {
-            Authorization: cleanToken,
-            'X-Discord-Locale': 'vi',
-            ...(data.superPropertiesB64 ? { 'X-Super-Properties': data.superPropertiesB64 } : {})
-          };
-          const dRes = await fetch('https://discord.com/api/v9/users/@me?with_analytics_token=true', {
-            method: 'GET',
-            mode: 'cors',
-            credentials: 'omit',
-            cache: 'no-store',
-            headers: discordHeaders
-          });
-          if (dRes.status === 401) {
-            data = { success: false, status: 401, message: 'Token không hợp lệ hoặc đã hết hạn (Mã 401).' };
-          } else if (dRes.ok) {
-            const browserProfile = await dRes.json();
-            if (browserProfile?.id) {
-              ({ res, data } = await submitLogin(browserProfile));
+      if (this.isCloudHost) {
+        if (!this.desktopSuperPropertiesB64) {
+          try {
+            const cfgRes = await fetch('/api/auth/web/config', { cache: 'no-store' });
+            const cfgData = await cfgRes.json();
+            if (cfgData?.superPropertiesB64) {
+              this.desktopSuperPropertiesB64 = cfgData.superPropertiesB64;
             }
-          } else {
-            let errJson = {};
-            try { errJson = await dRes.json(); } catch {}
+          } catch {}
+        }
+
+        if (alertBox) {
+          alertBox.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#8fb5d9]/12 border-[#8fb5d9]/45 text-[#c8fbff] block mb-2';
+          alertBox.textContent = '🌐 Đang xác thực Token trực tiếp qua IP sạch của trình duyệt (bảo vệ chống Discord reset 401)...';
+        }
+
+        const browserCheck = await this.verifyTokenInBrowser(cleanToken, this.desktopSuperPropertiesB64);
+        if (browserCheck.ok) {
+          ({ res, data } = await submitLogin(browserCheck.profile));
+        } else if (browserCheck.status === 401) {
+          data = { success: false, status: 401, message: browserCheck.message };
+        } else if (!browserCheck.networkError) {
+          data = { success: false, status: browserCheck.status, message: browserCheck.message };
+        } else {
+          // Only fall back to server verify if browser network/CORS shield blocked discord.com
+          ({ res, data } = await submitLogin(null));
+        }
+      } else {
+        ({ res, data } = await submitLogin(null));
+
+        // On local/non-cloud server 429, fall back to direct browser verify via CORS
+        if (!data.success && (res.status === 429 || data.canBrowserVerify)) {
+          if (alertBox) {
+            alertBox.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#ffae00]/12 border-[#ffae00]/45 text-[#ffdf85] block mb-2';
+            alertBox.textContent = '🌐 Server đang dính giới hạn 429 — đang tự xác thực trực tiếp qua IP trình duyệt...';
+          }
+          const browserCheck = await this.verifyTokenInBrowser(cleanToken, data.superPropertiesB64 || this.desktopSuperPropertiesB64);
+          if (browserCheck.ok) {
+            ({ res, data } = await submitLogin(browserCheck.profile));
+          } else if (browserCheck.networkError) {
             data = {
               success: false,
-              status: dRes.status,
-              message: errJson.message || `Discord HTTP ${dRes.status}`
+              message: `Server dính 429 và trình duyệt chưa gọi trực tiếp được discord.com (${browserCheck.message}). Hãy thử tắt AdBlock/Shield hoặc đợi 1 phút.`
             };
+          } else {
+            data = { success: false, status: browserCheck.status, message: browserCheck.message };
           }
-        } catch (browserErr) {
-          data = {
-            success: false,
-            message: `IP Render dính 429 và trình duyệt chưa gọi trực tiếp được discord.com (${browserErr.message}). Hãy thử tắt AdBlock/Shield hoặc đợi 1 phút.`
-          };
         }
       }
 
@@ -4467,8 +4521,6 @@ class App {
       if (targetTab === 'tab-security') {
         this.renderAccountsVault();
         this.loadNotificationsConfig();
-        this.loadSessions();
-        this.loadOAuth();
       }
       if (targetTab === 'tab-steam') {
         this.loadSteamStatus();

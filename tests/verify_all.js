@@ -604,6 +604,56 @@ async function testQuestAutopilotVnFilterSafetyAndWebhooks() {
   assert.strictEqual(nrRunner.jobs.get('q_fail429').status, 'error');
   assert.strictEqual(nrRunner.jobs.get('q_sibling').status, 'queued', 'HTTP 429 global rate limit must NOT abort sibling queued quests');
 
+  // Verify Cloud Safe Mode (preferBrowserRelay=true) sends via Browser Relay FIRST without touching server httpClient, and skips unattended Autopilot when browser is disconnected
+  let cloudPostCalls = 0;
+  let cloudGetCalls = 0;
+  let relayFirstCount = 0;
+  let relayOnline = true;
+  const cloudGuardHttp = {
+    async get() { cloudGetCalls++; return { status: 200, data: { quests: sampleQuests } }; },
+    async post() { cloudPostCalls++; return { status: 200, data: {} }; },
+  };
+  const qsCloud = new QuestService({
+    webUserId: 'u_cloud',
+    storage: mockStorage,
+    accountVault: vault,
+    httpClient: cloudGuardHttp,
+    preferBrowserRelay: true,
+    hasActiveRelayClients: () => relayOnline,
+    onRelayRequest: (reqPayload) => {
+      relayFirstCount++;
+      setImmediate(() => {
+        qsCloud.submitRelayResult({
+          requestId: reqPayload.requestId,
+          ok: true,
+          status: 200,
+          data: { enrolled_at: '2026-12-11T04:00:00.000Z' },
+          headers: {},
+        });
+      });
+    },
+  });
+  await qsCloud.configureAutopilot({ enabled: true, intervalMinutes: 60, scanNow: false });
+
+  const relayFirstRes = await qsCloud._postWithRateLimit(
+    'https://discord.com/api/v9/quests/900000000000000001/enroll',
+    { location: 11 },
+    {},
+    null,
+    '[Cloud Relay-First] Enroll',
+    { accountId: 'acc_ok' }
+  );
+  assert.strictEqual(relayFirstCount, 1, 'Cloud preferBrowserRelay=true must dispatch via Browser Relay first');
+  assert.strictEqual(cloudPostCalls, 0, 'Cloud preferBrowserRelay=true must NOT touch server httpClient.post when browser is online');
+  assert.strictEqual(relayFirstRes._viaBrowserRelay, true);
+
+  relayOnline = false;
+  const skippedAutopilot = await qsCloud.runAutopilotCycle();
+  assert.strictEqual(skippedAutopilot.skipped, true);
+  assert.strictEqual(skippedAutopilot.reason, 'cloud_ip_guard_no_browser');
+  assert.strictEqual(cloudGetCalls, 0, 'Unattended cloud Autopilot must not call httpClient.get when browser is disconnected');
+
+  qsCloud.destroy();
   qsRelay.destroy();
   qsNoRelay.destroy();
   qs.destroy();
@@ -703,7 +753,13 @@ async function testHttpRoutesInMemoryServer() {
     assert(getStoredUser()?.runtime_prefs?.notifications?.webhookUrlEnc?.startsWith('enc:v1:'));
     assert.strictEqual(getStoredUser()?.runtime_prefs?.notifications?.webhookUrl, undefined);
 
+    const webCfgRes = await axios.get(`${baseUrl}/api/auth/web/config`);
+    assert.strictEqual(typeof webCfgRes.data.isCloudHost, 'boolean', '/api/auth/web/config must include isCloudHost');
+    assert(webCfgRes.data.superPropertiesB64, '/api/auth/web/config must include superPropertiesB64');
+
     const statusRes = await axios.get(`${baseUrl}/api/status`, { headers: authHeaders });
+    assert.strictEqual(typeof statusRes.data.isCloudHost, 'boolean', '/api/status must include isCloudHost');
+    assert(statusRes.data.superPropertiesB64, '/api/status must include superPropertiesB64');
     assert(!JSON.stringify(statusRes.data).includes('SecretTokenRouteTest99'), '/api/status must not leak webhook secret');
     assert(!JSON.stringify(statusRes.data).includes('fake_streamer_tok_123456'), '/api/status must not leak Discord token');
 
@@ -803,14 +859,18 @@ async function testHttpRoutesInMemoryServer() {
     assert.strictEqual(relayAttempt.ok, true);
     assert.strictEqual(relayAttempt.response.data.enrolled_at, '2026-12-08T02:22:00Z');
 
-    // 5d. Token 429 Browser-Verify fallback (/api/auth/login & /api/accounts/verify)
+    // 5d. Token 429 Browser-Verify fallback, direct browserProfile fast-path & /api/accounts/verify relay
     const mockQaGetCurrentUser = discordClient.getCurrentUser;
-    discordClient.getCurrentUser = async () => ({
-      success: false,
-      status: 429,
-      retryAfter: 25,
-      message: 'Rate limited by Discord. Retry after 25 seconds.',
-    });
+    let getCurrentUserCalls = 0;
+    discordClient.getCurrentUser = async () => {
+      getCurrentUserCalls++;
+      return {
+        success: false,
+        status: 429,
+        retryAfter: 25,
+        message: 'Rate limited by Discord. Retry after 25 seconds.',
+      };
+    };
 
     const newUid = '123456789012345678';
     const realFormatTok = `${Buffer.from(newUid, 'utf8').toString('base64')}.XTest1.SigFake99`;
@@ -825,8 +885,9 @@ async function testHttpRoutesInMemoryServer() {
     assert.strictEqual(login429Res?.data?.canBrowserVerify, true, '429 login must return canBrowserVerify=true + superPropertiesB64');
     assert(login429Res?.data?.superPropertiesB64, 'Expected superPropertiesB64 for direct browser verify');
 
-    // Mismatched profile ID vs token leading segment must be rejected
-    let mismatchRejected = false;
+    // Mismatched profile ID vs token leading segment must fail fast with HTTP 400 without calling Discord
+    const callsBeforeMismatch = getCurrentUserCalls;
+    let mismatchStatus = null;
     try {
       await axios.post(
         `${baseUrl}/api/auth/login`,
@@ -838,22 +899,34 @@ async function testHttpRoutesInMemoryServer() {
         { headers: authHeaders }
       );
     } catch (e) {
-      mismatchRejected = e.response?.status === 429;
+      mismatchStatus = e.response?.status;
     }
-    assert.strictEqual(mismatchRejected, true, 'Mismatched token vs browserProfile.id must be rejected');
+    assert.strictEqual(mismatchStatus, 400, 'Mismatched token vs browserProfile.id must fail fast with HTTP 400');
+    assert.strictEqual(getCurrentUserCalls, callsBeforeMismatch, 'Mismatched browserProfile must NOT call discordClient.getCurrentUser');
 
-    // Matching browserProfile saves cleanly even while server IP hits 429
+    // Valid browserProfile saves cleanly with 0 server Discord API calls and preserves email/phone
+    const callsBeforeBrowserLogin = getCurrentUserCalls;
     const loginFallbackOk = await axios.post(
       `${baseUrl}/api/auth/login`,
       {
         token: realFormatTok,
         label: 'Acc Mới',
-        browserProfile: { id: newUid, username: 'fresh_vn_user', analytics_token: 'ana_vn_1' },
+        browserProfile: {
+          id: newUid,
+          username: 'fresh_vn_user',
+          email: 'vn_user@example.com',
+          phone: '+84901234567',
+          verified: true,
+          analytics_token: 'ana_vn_1',
+        },
       },
       { headers: authHeaders }
     );
     assert.strictEqual(loginFallbackOk.data.success, true);
     assert.strictEqual(loginFallbackOk.data.profile.username, 'fresh_vn_user');
+    assert.strictEqual(getCurrentUserCalls, callsBeforeBrowserLogin, 'Valid browserProfile fast-path must NOT call discordClient.getCurrentUser');
+    assert.strictEqual(loginFallbackOk.data.account.email, 'vn_user@example.com');
+    assert.strictEqual(loginFallbackOk.data.account.phone, '+84901234567');
 
     // /api/accounts/verify uses browser GET relay automatically when server IP returns 429
     ctx.questService.onRelayRequest = (r) => {

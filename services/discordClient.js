@@ -17,12 +17,12 @@ const DEFAULT_SUPER_PROPERTIES = {
   os_version: '10.0.26200',
   os_arch: 'x64',
   app_arch: 'x64',
-  system_locale: 'en-US',
+  system_locale: 'vi',
   has_client_mods: false,
   browser_user_agent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/1.0.9253 Chrome/148.0.7778.280 Electron/42.7.1 Safari/537.36',
   browser_version: '42.7.1',
   os_sdk_version: '26200',
-  client_build_number: 594031,
+  client_build_number: 688956,
   native_build_number: 88414,
   client_event_source: null,
   client_app_state: 'focused',
@@ -56,12 +56,11 @@ class DiscordClient {
       'Content-Type': 'application/json',
       'User-Agent': this.userAgent,
       'X-Super-Properties': this.superPropertiesB64,
-      'X-Discord-Locale': 'en-US',
-      'X-Discord-Timezone': 'Etc/UTC',
-      'Accept': '*/*',
-      'Sec-Fetch-Dest': 'empty',
-      'Sec-Fetch-Mode': 'cors',
-      'Sec-Fetch-Site': 'same-origin'
+      'X-Discord-Locale': 'vi',
+      'X-Discord-Timezone': 'Asia/Saigon',
+      'Origin': 'https://discord.com',
+      'Referer': 'https://discord.com/channels/@me',
+      'Accept': '*/*'
     };
   }
 
@@ -801,7 +800,7 @@ class DiscordClient {
    */
   async getAuthSessions(userToken) {
     try {
-      const response = await axios.get(`${DISCORD_API_BASE}/users/@me/auth-sessions`, {
+      const response = await axios.get(`${DISCORD_API_BASE}/users/@me/sessions`, {
         headers: this.getHeaders(userToken),
         timeout: 10000
       });
@@ -810,23 +809,11 @@ class DiscordClient {
         data: response.data?.user_sessions || response.data || []
       };
     } catch (error) {
-      // Fallback endpoint if auth-sessions not available
-      try {
-        const res2 = await axios.get(`${DISCORD_API_BASE}/users/@me/sessions`, {
-          headers: this.getHeaders(userToken),
-          timeout: 10000
-        });
-        return {
-          success: true,
-          data: res2.data || []
-        };
-      } catch (e2) {
-        return {
-          success: false,
-          message: error.response?.data?.message || error.message,
-          status: error.response?.status
-        };
-      }
+      return {
+        success: false,
+        message: error.response?.data?.message || error.message,
+        status: error.response?.status
+      };
     }
   }
 
