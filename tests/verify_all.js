@@ -107,6 +107,7 @@ async function testDomParityAndUiFormatting() {
   // Sanity-check that real app.js contains the exact method bodies
   assert(appJs.includes('_isCountBasedQuestTask(taskType)'), 'app.js missing _isCountBasedQuestTask');
   assert(appJs.includes("return `${Math.floor(cur)} / ${Math.floor(target)} mục tiêu`;"), 'app.js missing goal formatter');
+  assert(!appJs.includes('https://discord.com/api/'), 'app.js must NEVER call https://discord.com/api/ directly from the browser');
   assert.strictEqual(formatMock._formatQuestProgressText({ taskType: 'ACHIEVEMENT_IN_ACTIVITY' }, 0, 5), '0 / 5 mục tiêu');
   assert.strictEqual(formatMock._formatQuestProgressText({ taskType: 'ACHIEVEMENT_IN_GAME' }, 2, 5), '2 / 5 mục tiêu');
   assert.strictEqual(formatMock._formatQuestProgressText({ taskType: 'WATCH_VIDEO' }, 15, 30), '00:15 / 00:30');
@@ -508,52 +509,42 @@ async function testQuestAutopilotVnFilterSafetyAndWebhooks() {
   assert.strictEqual(rlParsed.isGlobal, true);
   assert(rlParsed.waitMs >= 42000, 'Expected Retry-After header (42s) to be respected over default 5s');
 
-  const relayEvents = [];
-  const rlHttp = {
-    calls: 0,
+  // Verify server-side 429 retry recovery (2 consecutive 429s then 200 OK succeeds server-to-server)
+  let s2sPostCalls = 0;
+  const s2sRetryHttp = {
     async get() { return { status: 200, data: { quests: sampleQuests } }; },
     async post() {
-      this.calls++;
-      const err = new Error('You are being blocked from accessing our API temporarily due to exceeding global rate limits.');
-      err.response = {
-        status: 429,
-        headers: { 'retry-after': '30' },
-        data: { message: 'You are being blocked from accessing our API temporarily due to exceeding global rate limits.' },
-      };
-      throw err;
+      s2sPostCalls++;
+      if (s2sPostCalls <= 2) {
+        const err = new Error('You are being blocked from accessing our API temporarily due to exceeding global rate limits.');
+        err.response = {
+          status: 429,
+          headers: { 'retry-after': '0.01', 'x-ratelimit-global': 'true' },
+          data: { message: 'You are being blocked from accessing our API temporarily due to exceeding global rate limits.' },
+        };
+        throw err;
+      }
+      return { status: 200, data: { enrolled_at: '2026-12-15T04:00:00.000Z' } };
     },
   };
-  const qsRelay = new QuestService({
-    webUserId: 'u_relay',
+  const qsRetryOk = new QuestService({
+    webUserId: 'u_s2s_retry',
     storage: mockStorage,
     accountVault: vault,
-    httpClient: rlHttp,
-    rateLimitDelays: { globalMs: [10, 15, 20, 25, 30], routeMs: [10, 15, 20, 25, 30], jitterMs: 0, minGapMs: 0, relayTimeoutMs: 500 },
-    hasActiveRelayClients: () => true,
-    onRelayRequest: (reqPayload) => {
-      relayEvents.push(reqPayload);
-      setImmediate(() => {
-        qsRelay.submitRelayResult({
-          requestId: reqPayload.requestId,
-          ok: true,
-          status: 200,
-          data: { enrolled_at: '2026-12-08T02:20:00.000Z' },
-          headers: {},
-        });
-      });
-    },
+    httpClient: s2sRetryHttp,
+    rateLimitDelays: { globalMs: [5, 5, 5, 5, 5], routeMs: [5, 5, 5, 5, 5], jitterMs: 0, minGapMs: 0 },
   });
-  const relayOut = await qsRelay._postWithRateLimit(
+  const s2sRes = await qsRetryOk._postWithRateLimit(
     'https://discord.com/api/v9/quests/900000000000000001/enroll',
     { location: 11 },
     {},
     null,
-    '[Relay Test] Enroll',
+    '[S2S 429 Recovery] Enroll',
     { accountId: 'acc_ok', maxAttempts: 4 }
   );
-  assert.strictEqual(relayEvents.length, 1, 'Server 429 must immediately attempt Browser Clean-IP Relay when client is connected');
-  assert.strictEqual(relayOut._viaBrowserRelay, true);
-  assert.strictEqual(relayOut.data.enrolled_at, '2026-12-08T02:20:00.000Z');
+  assert.strictEqual(s2sPostCalls, 3, 'Server-to-server 429 backoff should recover cleanly on 3rd attempt');
+  assert.strictEqual(s2sRes._viaBrowserRelay, undefined);
+  assert.strictEqual(s2sRes.data.enrolled_at, '2026-12-15T04:00:00.000Z');
 
   // Verify exhausted 429 global rate limit does NOT kill sibling queued quests (unlike real 403 suspended bans)
   const rlFastHttp = {
@@ -604,62 +595,48 @@ async function testQuestAutopilotVnFilterSafetyAndWebhooks() {
   assert.strictEqual(nrRunner.jobs.get('q_fail429').status, 'error');
   assert.strictEqual(nrRunner.jobs.get('q_sibling').status, 'queued', 'HTTP 429 global rate limit must NOT abort sibling queued quests');
 
-  // Verify Cloud Safe Mode (preferBrowserRelay=true) sends via Browser Relay FIRST without touching server httpClient, and skips unattended Autopilot when browser is disconnected
-  let cloudPostCalls = 0;
-  let cloudGetCalls = 0;
-  let relayFirstCount = 0;
-  let relayOnline = true;
-  const cloudGuardHttp = {
-    async get() { cloudGetCalls++; return { status: 200, data: { quests: sampleQuests } }; },
-    async post() { cloudPostCalls++; return { status: 200, data: {} }; },
-  };
-  const qsCloud = new QuestService({
-    webUserId: 'u_cloud',
-    storage: mockStorage,
-    accountVault: vault,
-    httpClient: cloudGuardHttp,
-    preferBrowserRelay: true,
-    hasActiveRelayClients: () => relayOnline,
-    onRelayRequest: (reqPayload) => {
-      relayFirstCount++;
-      setImmediate(() => {
-        qsCloud.submitRelayResult({
-          requestId: reqPayload.requestId,
-          ok: true,
-          status: 200,
-          data: { enrolled_at: '2026-12-11T04:00:00.000Z' },
-          headers: {},
-        });
-      });
-    },
-  });
-  await qsCloud.configureAutopilot({ enabled: true, intervalMinutes: 60, scanNow: false });
+  // Verify browser relay stays strictly disabled even when RENDER=true, and Autopilot executes server-to-server
+  const prevRenderEnv = process.env.RENDER;
+  process.env.RENDER = 'true';
+  let qsRenderS2s = null;
+  try {
+    let s2sRenderGets = 0;
+    const renderAcc = { id: 'acc_render_ok', userId: '1002', username: 'render_ok', token: 'tok_r', tokenStatus: 'valid' };
+    const vaultRender = {
+      getAccounts: () => [renderAcc],
+      getAccount: (id) => (id === 'acc_render_ok' ? renderAcc : null),
+      getAccountById: (id) => (id === 'acc_render_ok' ? renderAcc : null),
+      getActiveAccount: () => renderAcc,
+    };
+    qsRenderS2s = new QuestService({
+      webUserId: 'u_render_s2s',
+      storage: mockStorage,
+      accountVault: vaultRender,
+      httpClient: {
+        async get() { s2sRenderGets++; return { status: 200, data: { quests: sampleQuests } }; },
+        async post() { return { status: 200, data: {} }; },
+      },
+      autopilotAccountDelayMs: 0,
+    });
+    assert.strictEqual(qsRenderS2s.enableBrowserRelay, false, 'enableBrowserRelay must stay false even on RENDER=true');
+    assert.strictEqual(qsRenderS2s.preferBrowserRelay, false, 'preferBrowserRelay must stay false even on RENDER=true');
+    await qsRenderS2s.configureAutopilot({ enabled: true, intervalMinutes: 60, scanNow: false });
+    qsRenderS2s.startQuests = async (_accId, opts) => ({ success: true, queuedIds: opts.questIds });
+    const renderCycle = await qsRenderS2s.runAutopilotCycle();
+    assert.strictEqual(renderCycle.skipped, false, 'Autopilot must run server-to-server when RENDER=true');
+    assert(s2sRenderGets >= 1, 'Autopilot must fetch server-to-server directly');
+  } finally {
+    if (qsRenderS2s) qsRenderS2s.destroy();
+    if (prevRenderEnv === undefined) delete process.env.RENDER;
+    else process.env.RENDER = prevRenderEnv;
+  }
 
-  const relayFirstRes = await qsCloud._postWithRateLimit(
-    'https://discord.com/api/v9/quests/900000000000000001/enroll',
-    { location: 11 },
-    {},
-    null,
-    '[Cloud Relay-First] Enroll',
-    { accountId: 'acc_ok' }
-  );
-  assert.strictEqual(relayFirstCount, 1, 'Cloud preferBrowserRelay=true must dispatch via Browser Relay first');
-  assert.strictEqual(cloudPostCalls, 0, 'Cloud preferBrowserRelay=true must NOT touch server httpClient.post when browser is online');
-  assert.strictEqual(relayFirstRes._viaBrowserRelay, true);
-
-  relayOnline = false;
-  const skippedAutopilot = await qsCloud.runAutopilotCycle();
-  assert.strictEqual(skippedAutopilot.skipped, true);
-  assert.strictEqual(skippedAutopilot.reason, 'cloud_ip_guard_no_browser');
-  assert.strictEqual(cloudGetCalls, 0, 'Unattended cloud Autopilot must not call httpClient.get when browser is disconnected');
-
-  qsCloud.destroy();
-  qsRelay.destroy();
+  qsRetryOk.destroy();
   qsNoRelay.destroy();
   qs.destroy();
   assert.strictEqual(qs._autopilotTimer, null, 'destroy() must clear autopilot timer');
 
-  logPass('QuestService VN filter, unsupported Mini-Game guard, Autopilot, Global 429 Backoff, Browser Relay & Webhook alerts');
+  logPass('QuestService VN filter, unsupported Mini-Game guard, Autopilot, Global 429 Backoff, S2S Render & Webhook alerts');
 }
 
 async function testHttpRoutesInMemoryServer() {
@@ -755,11 +732,11 @@ async function testHttpRoutesInMemoryServer() {
 
     const webCfgRes = await axios.get(`${baseUrl}/api/auth/web/config`);
     assert.strictEqual(typeof webCfgRes.data.isCloudHost, 'boolean', '/api/auth/web/config must include isCloudHost');
-    assert(webCfgRes.data.superPropertiesB64, '/api/auth/web/config must include superPropertiesB64');
+    assert.strictEqual(webCfgRes.data.superPropertiesB64, undefined, '/api/auth/web/config must not expose superPropertiesB64 for cross-origin browser fetches');
 
     const statusRes = await axios.get(`${baseUrl}/api/status`, { headers: authHeaders });
     assert.strictEqual(typeof statusRes.data.isCloudHost, 'boolean', '/api/status must include isCloudHost');
-    assert(statusRes.data.superPropertiesB64, '/api/status must include superPropertiesB64');
+    assert.strictEqual(statusRes.data.superPropertiesB64, undefined, '/api/status must not expose superPropertiesB64 for cross-origin browser fetches');
     assert(!JSON.stringify(statusRes.data).includes('SecretTokenRouteTest99'), '/api/status must not leak webhook secret');
     assert(!JSON.stringify(statusRes.data).includes('fake_streamer_tok_123456'), '/api/status must not leak Discord token');
 
@@ -820,11 +797,9 @@ async function testHttpRoutesInMemoryServer() {
     assert.strictEqual(badgeRes.data.success, true);
     assert.strictEqual(badgeRes.data.analyticsEnabled, true);
 
-    // 5c. Quest Browser Relay routes (mobileHeaders in vn-probe-context, same-origin guard & /relay-response resolution)
+    // 5c. Disabled /relay-response compatibility stub & same-origin guard
     const probeCtxRes = await axios.get(`${baseUrl}/api/quests/vn-probe-context`, { headers: authHeaders });
     assert.strictEqual(probeCtxRes.data.success, true);
-    assert(probeCtxRes.data.headers?.Authorization, 'vn-probe-context must include desktop headers');
-    assert(probeCtxRes.data.mobileHeaders?.['X-Super-Properties'], 'vn-probe-context must include mobileHeaders');
 
     let crossBlocked = false;
     try {
@@ -838,39 +813,22 @@ async function testHttpRoutesInMemoryServer() {
     }
     assert.strictEqual(crossBlocked, true, '/api/quests/relay-response must block cross-site requests');
 
-    let relayedReq = null;
-    ctx.questService.hasActiveRelayClients = () => true;
-    ctx.questService.onRelayRequest = (r) => {
-      relayedReq = r;
-      axios.post(
-        `${baseUrl}/api/quests/relay-response`,
-        { requestId: r.requestId, ok: true, status: 200, data: { accepted: true, enrolled_at: '2026-12-08T02:22:00Z' } },
-        { headers: authHeaders }
-      ).catch(() => {});
-    };
-    const relayAttempt = await ctx.questService._tryBrowserRelay({
-      method: 'POST',
-      url: 'https://discord.com/api/v9/quests/12345/enroll',
-      accountId: ctx.accountVault.accounts[0].id,
-      body: { location: 11 },
-      timeoutMs: 2000,
-    });
-    assert(relayedReq && relayedReq.requestId, 'Expected relay request broadcast');
-    assert.strictEqual(relayAttempt.ok, true);
-    assert.strictEqual(relayAttempt.response.data.enrolled_at, '2026-12-08T02:22:00Z');
+    const disabledRelayRes = await axios.post(
+      `${baseUrl}/api/quests/relay-response`,
+      { requestId: 'req_x', ok: true, status: 200 },
+      { headers: authHeaders }
+    );
+    assert.strictEqual(disabledRelayRes.data.success, true);
+    assert.strictEqual(disabledRelayRes.data.disabled, true);
 
-    // 5d. Token 429 Browser-Verify fallback, direct browserProfile fast-path & /api/accounts/verify relay
+    // 5d. Pure server-to-server Token authentication (/api/auth/login & /api/accounts/verify)
     const mockQaGetCurrentUser = discordClient.getCurrentUser;
-    let getCurrentUserCalls = 0;
-    discordClient.getCurrentUser = async () => {
-      getCurrentUserCalls++;
-      return {
-        success: false,
-        status: 429,
-        retryAfter: 25,
-        message: 'Rate limited by Discord. Retry after 25 seconds.',
-      };
-    };
+    discordClient.getCurrentUser = async () => ({
+      success: false,
+      status: 429,
+      retryAfter: 25,
+      message: 'Rate limited by Discord. Retry after 25 seconds.',
+    });
 
     const newUid = '123456789012345678';
     const realFormatTok = `${Buffer.from(newUid, 'utf8').toString('base64')}.XTest1.SigFake99`;
@@ -882,68 +840,27 @@ async function testHttpRoutesInMemoryServer() {
       login429Res = e.response;
     }
     assert.strictEqual(login429Res?.status, 429);
-    assert.strictEqual(login429Res?.data?.canBrowserVerify, true, '429 login must return canBrowserVerify=true + superPropertiesB64');
-    assert(login429Res?.data?.superPropertiesB64, 'Expected superPropertiesB64 for direct browser verify');
+    assert.strictEqual(login429Res?.data?.canBrowserVerify, undefined, '429 login must NOT emit canBrowserVerify for browser CORS');
 
-    // Mismatched profile ID vs token leading segment must fail fast with HTTP 400 without calling Discord
-    const callsBeforeMismatch = getCurrentUserCalls;
-    let mismatchStatus = null;
-    try {
-      await axios.post(
-        `${baseUrl}/api/auth/login`,
-        {
-          token: realFormatTok,
-          label: 'Acc Fake',
-          browserProfile: { id: '999999999999999999', username: 'spoofed' },
-        },
-        { headers: authHeaders }
-      );
-    } catch (e) {
-      mismatchStatus = e.response?.status;
-    }
-    assert.strictEqual(mismatchStatus, 400, 'Mismatched token vs browserProfile.id must fail fast with HTTP 400');
-    assert.strictEqual(getCurrentUserCalls, callsBeforeMismatch, 'Mismatched browserProfile must NOT call discordClient.getCurrentUser');
-
-    // Valid browserProfile saves cleanly with 0 server Discord API calls and preserves email/phone
-    const callsBeforeBrowserLogin = getCurrentUserCalls;
-    const loginFallbackOk = await axios.post(
-      `${baseUrl}/api/auth/login`,
-      {
-        token: realFormatTok,
-        label: 'Acc Mới',
-        browserProfile: {
-          id: newUid,
-          username: 'fresh_vn_user',
-          email: 'vn_user@example.com',
-          phone: '+84901234567',
-          verified: true,
-          analytics_token: 'ana_vn_1',
-        },
+    discordClient.getCurrentUser = async (tok) => ({
+      success: true,
+      data: {
+        id: tok === realFormatTok ? newUid : '999000111',
+        username: tok === realFormatTok ? 'fresh_s2s_user' : 'qa_streamer',
+        analytics_token: 'ana_s2s_ok',
       },
+    });
+    const loginS2sOk = await axios.post(
+      `${baseUrl}/api/auth/login`,
+      { token: realFormatTok, label: 'Acc Mới' },
       { headers: authHeaders }
     );
-    assert.strictEqual(loginFallbackOk.data.success, true);
-    assert.strictEqual(loginFallbackOk.data.profile.username, 'fresh_vn_user');
-    assert.strictEqual(getCurrentUserCalls, callsBeforeBrowserLogin, 'Valid browserProfile fast-path must NOT call discordClient.getCurrentUser');
-    assert.strictEqual(loginFallbackOk.data.account.email, 'vn_user@example.com');
-    assert.strictEqual(loginFallbackOk.data.account.phone, '+84901234567');
+    assert.strictEqual(loginS2sOk.data.success, true);
+    assert.strictEqual(loginS2sOk.data.profile.username, 'fresh_s2s_user');
 
-    // /api/accounts/verify uses browser GET relay automatically when server IP returns 429
-    ctx.questService.onRelayRequest = (r) => {
-      axios.post(
-        `${baseUrl}/api/quests/relay-response`,
-        {
-          requestId: r.requestId,
-          ok: true,
-          status: 200,
-          data: { id: r.accountId === ctx.accountVault.accounts[0].id ? '999000111' : newUid, username: 'relayed_user', analytics_token: 'ana_ok' },
-        },
-        { headers: authHeaders }
-      ).catch(() => {});
-    };
-    const verifyRelayRes = await axios.post(`${baseUrl}/api/accounts/verify`, {}, { headers: authHeaders });
-    assert.strictEqual(verifyRelayRes.data.success, true);
-    assert.strictEqual(verifyRelayRes.data.summary.valid, 2, 'Both Vault tokens must verify cleanly via browser relay when server hits 429');
+    const verifyS2sRes = await axios.post(`${baseUrl}/api/accounts/verify`, {}, { headers: authHeaders });
+    assert.strictEqual(verifyS2sRes.data.success, true);
+    assert.strictEqual(verifyS2sRes.data.summary.valid, 2, 'Both Vault tokens must verify cleanly server-to-server');
 
     discordClient.getCurrentUser = mockQaGetCurrentUser;
 

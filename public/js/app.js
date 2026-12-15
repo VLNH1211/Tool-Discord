@@ -36,12 +36,9 @@ class App {
     this._questRefreshDebounce = null;
     this._questLoadSeq = 0;
     this._lastVnProbeByAccount = new Map();
-    this._questRelayContextCache = new Map();
-    this._tabRelayNonce = Math.random().toString(36).slice(2) + '_' + Date.now();
     this.lastVnProbeState = null;
     this.questRegionConfig = { regionMode: 'vn_only', hasVnAllowlist: false, vnAllowedCount: 0, vnBlockedCount: 0 };
     this.isCloudHost = !['localhost', '127.0.0.1'].includes(window.location.hostname);
-    this.desktopSuperPropertiesB64 = null;
     this.steamPollInterval = null;
     this.dashboardInitialized = false;
 
@@ -121,7 +118,6 @@ class App {
       const cfg = await res.json();
       this.webAuthConfig = cfg;
       if (typeof cfg.isCloudHost === 'boolean') this.isCloudHost = cfg.isCloudHost;
-      if (cfg.superPropertiesB64) this.desktopSuperPropertiesB64 = cfg.superPropertiesB64;
 
       if (loadingEl) loadingEl.classList.add('hidden');
 
@@ -191,7 +187,6 @@ class App {
       this.eventSource.close();
       this.eventSource = null;
     }
-    this._questRelayContextCache.clear();
     if (this.steamPollInterval) {
       clearInterval(this.steamPollInterval);
       this.steamPollInterval = null;
@@ -526,10 +521,6 @@ class App {
       this.handleQuestUpdate(JSON.parse(e.data));
     });
 
-    this.eventSource.addEventListener('quest_relay_request', (e) => {
-      this.handleQuestRelayRequest(JSON.parse(e.data));
-    });
-
     this.eventSource.addEventListener('purge_status', (e) => {
       this.updatePurgeUI(JSON.parse(e.data));
     });
@@ -539,7 +530,6 @@ class App {
     });
 
     this.eventSource.addEventListener('accounts_update', (e) => {
-      this._questRelayContextCache.clear();
       this.accounts = JSON.parse(e.data);
       this.renderAccountsVault();
       this.updateOnboardingBanner();
@@ -564,7 +554,6 @@ class App {
       }
       const data = await res.json();
       if (typeof data.isCloudHost === 'boolean') this.isCloudHost = data.isCloudHost;
-      if (data.superPropertiesB64) this.desktopSuperPropertiesB64 = data.superPropertiesB64;
       if (data.webUser) {
         this.webUser = data.webUser;
         this.storageMode = data.storageMode || this.storageMode;
@@ -586,46 +575,6 @@ class App {
       this.updateOnboardingBanner();
     } catch (e) {
       console.warn('Status fetch error:', e);
-    }
-  }
-
-  async verifyTokenInBrowser(cleanToken, superPropsB64 = null) {
-    try {
-      const discordHeaders = {
-        Authorization: cleanToken,
-        'X-Discord-Locale': 'vi',
-        ...(superPropsB64 ? { 'X-Super-Properties': superPropsB64 } : {})
-      };
-      const dRes = await fetch('https://discord.com/api/v9/users/@me?with_analytics_token=true', {
-        method: 'GET',
-        mode: 'cors',
-        credentials: 'omit',
-        cache: 'no-store',
-        headers: discordHeaders
-      });
-      if (dRes.status === 401) {
-        return { ok: false, status: 401, message: 'Token không hợp lệ hoặc đã hết hạn (Mã 401).' };
-      }
-      if (dRes.ok) {
-        const profile = await dRes.json();
-        if (profile?.id) {
-          return { ok: true, profile };
-        }
-        return { ok: false, status: dRes.status, message: 'Dữ liệu hồ sơ Discord không hợp lệ.' };
-      }
-      let errJson = {};
-      try { errJson = await dRes.json(); } catch {}
-      return {
-        ok: false,
-        status: dRes.status,
-        message: errJson.message || `Discord HTTP ${dRes.status}`
-      };
-    } catch (browserErr) {
-      return {
-        ok: false,
-        networkError: true,
-        message: browserErr.message
-      };
     }
   }
 
@@ -651,74 +600,17 @@ class App {
     }
 
     try {
-      const submitLogin = async (browserProfile = null) => {
-        const res = await fetch('/api/auth/login', {
-          method: 'POST',
-          credentials: 'same-origin',
-          cache: 'no-store',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            token: cleanToken,
-            label: label || 'Tài khoản chính',
-            ...(browserProfile ? { browserProfile } : {})
-          })
-        });
-        const data = await res.json();
-        return { res, data };
-      };
-
-      let res = null;
-      let data = null;
-
-      if (this.isCloudHost) {
-        if (!this.desktopSuperPropertiesB64) {
-          try {
-            const cfgRes = await fetch('/api/auth/web/config', { cache: 'no-store' });
-            const cfgData = await cfgRes.json();
-            if (cfgData?.superPropertiesB64) {
-              this.desktopSuperPropertiesB64 = cfgData.superPropertiesB64;
-            }
-          } catch {}
-        }
-
-        if (alertBox) {
-          alertBox.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#8fb5d9]/12 border-[#8fb5d9]/45 text-[#c8fbff] block mb-2';
-          alertBox.textContent = '🌐 Đang xác thực Token trực tiếp qua IP sạch của trình duyệt (bảo vệ chống Discord reset 401)...';
-        }
-
-        const browserCheck = await this.verifyTokenInBrowser(cleanToken, this.desktopSuperPropertiesB64);
-        if (browserCheck.ok) {
-          ({ res, data } = await submitLogin(browserCheck.profile));
-        } else if (browserCheck.status === 401) {
-          data = { success: false, status: 401, message: browserCheck.message };
-        } else if (!browserCheck.networkError) {
-          data = { success: false, status: browserCheck.status, message: browserCheck.message };
-        } else {
-          // Only fall back to server verify if browser network/CORS shield blocked discord.com
-          ({ res, data } = await submitLogin(null));
-        }
-      } else {
-        ({ res, data } = await submitLogin(null));
-
-        // On local/non-cloud server 429, fall back to direct browser verify via CORS
-        if (!data.success && (res.status === 429 || data.canBrowserVerify)) {
-          if (alertBox) {
-            alertBox.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#ffae00]/12 border-[#ffae00]/45 text-[#ffdf85] block mb-2';
-            alertBox.textContent = '🌐 Server đang dính giới hạn 429 — đang tự xác thực trực tiếp qua IP trình duyệt...';
-          }
-          const browserCheck = await this.verifyTokenInBrowser(cleanToken, data.superPropertiesB64 || this.desktopSuperPropertiesB64);
-          if (browserCheck.ok) {
-            ({ res, data } = await submitLogin(browserCheck.profile));
-          } else if (browserCheck.networkError) {
-            data = {
-              success: false,
-              message: `Server dính 429 và trình duyệt chưa gọi trực tiếp được discord.com (${browserCheck.message}). Hãy thử tắt AdBlock/Shield hoặc đợi 1 phút.`
-            };
-          } else {
-            data = { success: false, status: browserCheck.status, message: browserCheck.message };
-          }
-        }
-      }
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token: cleanToken,
+          label: label || 'Tài khoản chính'
+        })
+      });
+      const data = await res.json();
 
       if (data.requireWebAuth) {
         this.showAuthGate();
@@ -747,7 +639,10 @@ class App {
           this.closeTokenModal();
         }, 500);
       } else {
-        const errorMsg = data.message || 'Token không hợp lệ hoặc đã hết hạn (Mã 401).';
+        const isRateLimit = res.status === 429 || /rate.?limit/i.test(String(data.message || ''));
+        const errorMsg = isRateLimit
+          ? 'Máy chủ đang tạm bị Discord giới hạn tốc độ (429), vui lòng đợi vài giây rồi bấm Lưu lại.'
+          : (data.message || 'Token không hợp lệ hoặc đã hết hạn (Mã 401).');
         if (alertBox) {
           alertBox.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#ff2e63]/12 border-[#ff2e63]/45 text-[#ff84ab] block mb-2';
           alertBox.textContent = `❌ Xác thực thất bại: ${errorMsg}`;
@@ -2940,199 +2835,10 @@ class App {
     }
   }
 
-  async tryAutoSyncVietnamQuests(accountId, { force = false } = {}) {
-    const now = Date.now();
-    const lastProbeAt = this._lastVnProbeByAccount.get(accountId) || 0;
-    if (!force && now - lastProbeAt < 3500) {
-      return null;
-    }
-
-    let probe;
-    try {
-      const probeRes = await fetch(`/api/quests/vn-probe-context?accountId=${encodeURIComponent(accountId)}`, {
-        credentials: 'same-origin',
-        cache: 'no-store'
-      });
-      if (!probeRes.ok) return null;
-      probe = await probeRes.json();
-    } catch {
-      return null;
-    }
-
-    if (!probe || !probe.success || !probe.headers?.Authorization) {
-      return null;
-    }
-    if (probe.regionMode !== 'vn_only' && !force) {
-      return null;
-    }
-
-    const canAutoProbe =
-      force ||
-      probe.isVietnamIp === true ||
-      (probe.isVietnamIp === null && this.isLikelyVietnamBrowserTimezone());
-
-    if (!canAutoProbe) {
-      if (probe.isVietnamIp === false) {
-        this.lastVnProbeState = { status: 'foreign_ip', country: probe.clientCountry };
-      }
-      return null;
-    }
-
-    try {
-      const discordRes = await fetch('https://discord.com/api/v9/quests/@me', {
-        method: 'GET',
-        mode: 'cors',
-        credentials: 'omit',
-        cache: 'no-store',
-        headers: probe.headers
-      });
-
-      if (discordRes.status === 401) {
-        return null;
-      }
-      if (!discordRes.ok) {
-        this.lastVnProbeState = { status: 'http_error', code: discordRes.status };
-        return null;
-      }
-
-      const vnPayload = await discordRes.json();
-      const syncRes = await fetch('/api/quests/vn-direct-sync', {
-        method: 'POST',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          accountId,
-          payload: vnPayload,
-          syncSource: force ? 'browser_vn_manual' : 'browser_vn_auto'
-        })
-      });
-      const syncedData = await syncRes.json();
-      if (syncedData && syncedData.success) {
-        this._lastVnProbeByAccount.set(accountId, Date.now());
-        this.lastVnProbeState = {
-          status: 'synced',
-          country: probe.clientCountry || 'VN',
-          at: Date.now()
-        };
-        return syncedData;
-      }
-      return null;
-    } catch (err) {
-      this.lastVnProbeState = {
-        status: 'blocked_by_browser',
-        error: err?.message || 'Blocked by browser shield'
-      };
-      return null;
-    }
-  }
-
-  async getQuestRelayProbeContext(accountId) {
-    const key = String(accountId || '');
-    const cached = this._questRelayContextCache.get(key);
-    if (cached && Date.now() - cached.fetchedAt < 4 * 60 * 1000) {
-      return cached.probe;
-    }
-    const probeRes = await fetch(`/api/quests/vn-probe-context?accountId=${encodeURIComponent(key)}`, {
-      credentials: 'same-origin',
-      cache: 'no-store'
-    });
-    if (!probeRes.ok) return null;
-    const probe = await probeRes.json();
-    if (!probe?.success || !probe?.headers?.Authorization) return null;
-    this._questRelayContextCache.set(key, { fetchedAt: Date.now(), probe });
-    return probe;
-  }
-
-  async _claimQuestRelayRequest(requestId) {
-    const lockKey = `samurai_qrelay_${requestId}`;
-    const claimLocal = () => {
-      try {
-        if (localStorage.getItem(lockKey)) return false;
-        localStorage.setItem(lockKey, this._tabRelayNonce);
-        setTimeout(() => { try { localStorage.removeItem(lockKey); } catch {} }, 25000);
-        return localStorage.getItem(lockKey) === this._tabRelayNonce;
-      } catch {
-        return true;
-      }
-    };
-    if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
-      return navigator.locks.request('samurai_qrelay_coord', async () => claimLocal());
-    }
-    return claimLocal();
-  }
-
-  async handleQuestRelayRequest(reqSpec) {
-    if (!reqSpec?.requestId || !reqSpec?.accountId || !reqSpec?.url) return;
-    if (!String(reqSpec.url).startsWith('https://discord.com/api/')) return;
-
-    const claimed = await this._claimQuestRelayRequest(reqSpec.requestId);
-    if (!claimed) return;
-
-    const postRelayResult = async (payload) => {
-      try {
-        await fetch('/api/quests/relay-response', {
-          method: 'POST',
-          credentials: 'same-origin',
-          cache: 'no-store',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ requestId: reqSpec.requestId, ...payload })
-        });
-      } catch {}
-    };
-
-    try {
-      const probe = await this.getQuestRelayProbeContext(reqSpec.accountId);
-      if (!probe) {
-        await postRelayResult({ ok: false, status: 0, errorMessage: 'Missing relay probe headers' });
-        return;
-      }
-
-      const method = String(reqSpec.method || 'POST').toUpperCase();
-      const baseHeaders = reqSpec.useMobileProfile && probe.mobileHeaders ? probe.mobileHeaders : probe.headers;
-      const discordRes = await fetch(reqSpec.url, {
-        method,
-        mode: 'cors',
-        credentials: 'omit',
-        cache: 'no-store',
-        headers: {
-          ...baseHeaders,
-          ...(method !== 'GET' ? { 'Content-Type': 'application/json' } : {})
-        },
-        ...(method !== 'GET' && reqSpec.body !== undefined ? { body: JSON.stringify(reqSpec.body) } : {})
-      });
-
-      let resData = {};
-      try {
-        const rawText = await discordRes.text();
-        if (rawText) resData = JSON.parse(rawText);
-      } catch {}
-
-      if (discordRes.status === 401) {
-        this._questRelayContextCache.delete(String(reqSpec.accountId));
-      }
-
-      const exposedHeaders = {};
-      const retryAfter = discordRes.headers.get('retry-after');
-      const resetAfter = discordRes.headers.get('x-ratelimit-reset-after');
-      const isGlobalHdr = discordRes.headers.get('x-ratelimit-global');
-      if (retryAfter) exposedHeaders['retry-after'] = retryAfter;
-      if (resetAfter) exposedHeaders['x-ratelimit-reset-after'] = resetAfter;
-      if (isGlobalHdr) exposedHeaders['x-ratelimit-global'] = isGlobalHdr;
-
-      await postRelayResult({
-        ok: discordRes.ok,
-        status: discordRes.status,
-        data: resData,
-        headers: exposedHeaders
-      });
-    } catch (err) {
-      await postRelayResult({
-        ok: false,
-        status: 0,
-        errorMessage: err?.message || 'Browser CORS relay blocked'
-      });
-    }
+  // Browser cross-origin requests to Discord REST API with user tokens trigger Discord anti-phishing 401 resets.
+  // Keep VN quest sync strictly server-to-server or via the manual DevTools snippet inside discord.com.
+  async tryAutoSyncVietnamQuests() {
+    return null;
   }
 
   async loadQuests({ forceVnProbe = false } = {}) {

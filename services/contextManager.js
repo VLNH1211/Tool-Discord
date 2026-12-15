@@ -8,10 +8,6 @@ const { QuestService } = require('./questService');
 const { WebhookService } = require('./webhookService');
 const discordClient = require('./discordClient');
 
-function isCloudSafeMode() {
-  return Boolean(process.env.RENDER || process.env.CLOUD_SAFE_MODE === 'true');
-}
-
 class UserContext {
   constructor(userRecord) {
     this.webUserId = userRecord.id;
@@ -53,8 +49,6 @@ class UserContext {
       webhookService: this.webhookService,
       initialQuestPrefs: userRecord.runtimePrefs?.questPrefs || {},
       initialAutopilotPrefs: userRecord.runtimePrefs?.questAutopilot || {},
-      hasActiveRelayClients: () => Boolean(this.taskManager?.sseClients?.size > 0),
-      onRelayRequest: (payload) => this.taskManager.broadcastEvent('quest_relay_request', payload),
       onStatusChange: (payload) => this.taskManager.broadcastEvent('quest_update', payload),
       onLog: (msg, level = 'INFO') => this.taskManager.addLog(msg, level)
     });
@@ -123,21 +117,6 @@ class UserContext {
         return true;
       }
 
-      // On cloud hosting when idle (no unattended task auto-resume), hydrate UI from cached Vault record without calling Discord from datacenter IP
-      if (isCloudSafeMode() && !autoResumeTasks && activeAcc.userId && activeAcc.username && activeAcc.tokenStatus !== 'expired') {
-        this.taskManager.setUser(activeAcc.token, null, {
-          id: activeAcc.userId,
-          username: activeAcc.username,
-          global_name: activeAcc.global_name || activeAcc.username,
-          avatar: activeAcc.avatar || null,
-          email: activeAcc.email || null,
-          phone: activeAcc.phone || null,
-          verified: activeAcc.verified ?? null,
-        });
-        this.taskManager.broadcastEvent('accounts_update', this.accountVault.getAccounts());
-        return true;
-      }
-
       try {
         const res = await discordClient.getCurrentUser(activeAcc.token);
         if (res.success && res.data) {
@@ -202,6 +181,22 @@ class UserContext {
           }
           return true;
         } else {
+          if (res.status === 429 && activeAcc.userId && activeAcc.username) {
+            this.taskManager.setUser(activeAcc.token, null, {
+              id: activeAcc.userId,
+              username: activeAcc.username,
+              global_name: activeAcc.global_name || activeAcc.username,
+              avatar: activeAcc.avatar || null,
+              email: activeAcc.email || null,
+              phone: activeAcc.phone || null,
+              verified: activeAcc.verified ?? null,
+            });
+            this.taskManager.addLog(
+              `⏳ Khởi tạo @${activeAcc.username} gặp rate-limit 429 tạm thời -> tạm giữ Token sẵn sàng từ bộ nhớ đệm.`,
+              'WARN'
+            );
+            return true;
+          }
           const isExpired = res.status === 401;
           await this.accountVault.setTokenHealth(activeAcc.id, isExpired ? 'expired' : 'error', {
             error: isExpired ? 'Token đã hết hạn hoặc bị đổi mật khẩu (401).' : (res.message || 'Không kiểm tra được token')

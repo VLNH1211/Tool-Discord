@@ -186,10 +186,8 @@ class QuestService {
     this.hasActiveRelayClients =
       typeof _ctorOpts.hasActiveRelayClients === 'function' ? _ctorOpts.hasActiveRelayClients : null;
     this.onRelayRequest = typeof _ctorOpts.onRelayRequest === 'function' ? _ctorOpts.onRelayRequest : null;
-    this.preferBrowserRelay =
-      typeof _ctorOpts.preferBrowserRelay === 'boolean'
-        ? _ctorOpts.preferBrowserRelay
-        : Boolean(process.env.RENDER || process.env.CLOUD_SAFE_MODE === 'true');
+    this.enableBrowserRelay = Boolean(_ctorOpts.enableBrowserRelay);
+    this.preferBrowserRelay = Boolean(_ctorOpts.preferBrowserRelay);
     this.pendingRelayRequests = new Map();
     this._rateLimitDelays = _ctorOpts.rateLimitDelays || null;
     this._isolatedRateLimitBucket = Boolean(_ctorOpts.isolatedRateLimitBucket);
@@ -2017,7 +2015,8 @@ class QuestService {
   }
 
   _canUseBrowserRelay() {
-    if (this._destroyed || typeof this.onRelayRequest !== 'function') return false;
+    if (this._destroyed || !(this.enableBrowserRelay || this.preferBrowserRelay)) return false;
+    if (typeof this.onRelayRequest !== 'function') return false;
     if (typeof this.hasActiveRelayClients === 'function' && !this.hasActiveRelayClients()) {
       return false;
     }
@@ -2924,13 +2923,6 @@ class QuestService {
     }
     if (this._autopilotRunning) {
       return { skipped: true, reason: 'already_running' };
-    }
-    if (this.preferBrowserRelay && !this._canUseBrowserRelay()) {
-      this.log(
-        '🛡️ [Autopilot] Tạm bỏ qua quét ngầm từ IP Render (trình duyệt đang đóng) để tránh Discord reset Token 401 — giữ tab web mở hoặc chạy Local (Chay_Tool_May_Tinh.bat) để cày 24/7 an toàn.',
-        'WARN'
-      );
-      return { skipped: true, reason: 'cloud_ip_guard_no_browser' };
     }
     this._autopilotRunning = true;
     this.autopilot.scanning = true;

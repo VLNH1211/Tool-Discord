@@ -83,7 +83,7 @@ class DiscordClient {
    * Fetch current user profile and analytics_token (with short-429 retry)
    */
   async getCurrentUser(userToken, options = {}) {
-    const maxAttempts = Math.max(1, Number(options.maxAttempts || 2));
+    const maxAttempts = Math.max(1, Number(options.maxAttempts || 3));
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
@@ -101,7 +101,7 @@ class DiscordClient {
         const data = error.response ? error.response.data : null;
         const retrySec = status === 429 ? this._parseRetryAfterSeconds(error.response) : null;
 
-        if (status === 429 && attempt < maxAttempts && retrySec !== null && retrySec <= 6) {
+        if (status === 429 && attempt < maxAttempts && retrySec !== null && retrySec <= 15) {
           await new Promise((r) => setTimeout(r, Math.ceil(retrySec * 1000) + 600));
           continue;
         }
