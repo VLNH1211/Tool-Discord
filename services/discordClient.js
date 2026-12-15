@@ -1,8 +1,10 @@
 const axios = require('axios');
 const crypto = require('crypto');
+const WebSocket = require('ws');
 const { v4: uuidv4 } = require('uuid');
 
-const DISCORD_API_BASE = 'https://discord.com/api/v9';
+const DISCORD_API_BASE = (process.env.DISCORD_API_BASE || 'https://discord.com/api/v9').replace(/\/+$/, '');
+const DISCORD_GATEWAY_URL = 'wss://gateway.discord.gg/?v=9&encoding=json';
 
 const CLIENT_LAUNCH_ID = uuidv4();
 const LAUNCH_SIGNATURE = uuidv4();
@@ -48,9 +50,20 @@ class DiscordClient {
     };
   }
 
+  _cleanToken(userToken) {
+    return String(userToken || '')
+      .trim()
+      .replace(/^['"]|['"]$/g, '')
+      .replace(/^(Authorization:|Bearer|Bot)\s+/i, '')
+      .trim();
+  }
+
+  _isCloudflareRateLimit(data) {
+    return typeof data === 'string' && /1015|cloudflare|rate limited/i.test(data);
+  }
+
   getHeaders(userToken) {
-    let cleanToken = (userToken || '').trim();
-    cleanToken = cleanToken.replace(/^['"]|['"]$/g, '').replace(/^(Authorization:|Bearer|Bot)\s+/i, '').trim();
+    const cleanToken = this._cleanToken(userToken);
     return {
       'Authorization': cleanToken,
       'Content-Type': 'application/json',
@@ -80,10 +93,183 @@ class DiscordClient {
   }
 
   /**
-   * Fetch current user profile and analytics_token (with short-429 retry)
+   * Verify a Discord token and fetch user profile via short-lived Gateway IDENTIFY -> READY.
+   * Bypasses Cloudflare/shared-IP REST 429 limits on GET /users/@me.
+   */
+  verifyTokenViaGateway(userToken, options = {}) {
+    const cleanToken = this._cleanToken(userToken);
+    if (!cleanToken) {
+      return Promise.resolve({
+        success: false,
+        status: 401,
+        message: 'Invalid Discord Token or token has expired.',
+        verifiedVia: 'gateway'
+      });
+    }
+
+    const timeoutMs = Math.max(2000, Number(options.timeoutMs || 10000));
+    const socketFactory = typeof options.createWebSocket === 'function'
+      ? options.createWebSocket
+      : (url, wsOpts) => new WebSocket(url, wsOpts);
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      let ws = null;
+
+      const cleanup = (closeCode = null) => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (!ws) return;
+        const sock = ws;
+        ws = null;
+        try {
+          if (typeof sock.removeAllListeners === 'function') {
+            sock.removeAllListeners();
+            if (typeof sock.on === 'function') sock.on('error', () => {});
+          }
+          if (closeCode !== null && typeof sock.close === 'function' && sock.readyState === WebSocket.OPEN) {
+            sock.close(closeCode);
+          } else if (typeof sock.terminate === 'function') {
+            sock.terminate();
+          } else if (typeof sock.close === 'function') {
+            sock.close();
+          }
+        } catch (_) {}
+      };
+
+      const finish = (result, closeCode = null) => {
+        if (settled) return;
+        settled = true;
+        cleanup(closeCode);
+        resolve(result);
+      };
+
+      timer = setTimeout(() => {
+        finish({
+          success: false,
+          status: null,
+          message: 'Gateway verification timed out',
+          verifiedVia: 'gateway'
+        });
+      }, timeoutMs);
+
+      try {
+        ws = socketFactory(DISCORD_GATEWAY_URL, {
+          headers: {
+            Origin: 'https://discord.com',
+            'User-Agent': this.userAgent
+          }
+        });
+      } catch (err) {
+        finish({
+          success: false,
+          status: null,
+          message: err?.message || 'Gateway connection error',
+          verifiedVia: 'gateway'
+        });
+        return;
+      }
+
+      ws.on('message', (raw) => {
+        if (settled) return;
+        let payload;
+        try {
+          payload = typeof raw === 'string' ? JSON.parse(raw) : JSON.parse(raw.toString());
+        } catch (_) {
+          return;
+        }
+
+        const { op, t, d } = payload || {};
+        if (op === 10) {
+          const identifyPayload = {
+            op: 2,
+            d: {
+              token: cleanToken,
+              capabilities: 0,
+              properties: this.getSuperProperties(),
+              compress: false,
+              client_state: {
+                guild_versions: {}
+              },
+              presence: {
+                activities: [],
+                status: 'online',
+                afk: false
+              }
+            }
+          };
+          try {
+            ws.send(JSON.stringify(identifyPayload));
+          } catch (sendErr) {
+            finish({
+              success: false,
+              status: null,
+              message: sendErr?.message || 'Gateway connection error',
+              verifiedVia: 'gateway'
+            });
+          }
+        } else if (op === 0 && t === 'READY') {
+          if (d?.user?.id) {
+            const profile = {
+              ...d.user,
+              analytics_token: d.analytics_token || d.user?.analytics_token || null
+            };
+            finish({ success: true, data: profile, verifiedVia: 'gateway' }, 1000);
+          } else {
+            finish({
+              success: false,
+              status: null,
+              message: 'Gateway READY payload missing user profile',
+              verifiedVia: 'gateway'
+            });
+          }
+        } else if (op === 9) {
+          finish({
+            success: false,
+            status: 401,
+            message: 'Invalid Discord Token or token has expired.',
+            verifiedVia: 'gateway'
+          });
+        }
+      });
+
+      ws.on('close', (code) => {
+        if (code === 4004) {
+          finish({
+            success: false,
+            status: 401,
+            message: 'Invalid Discord Token or token has expired.',
+            verifiedVia: 'gateway'
+          });
+        } else {
+          finish({
+            success: false,
+            status: null,
+            message: `Gateway closed (${code})`,
+            verifiedVia: 'gateway'
+          });
+        }
+      });
+
+      ws.on('error', (err) => {
+        finish({
+          success: false,
+          status: null,
+          message: err?.message || 'Gateway connection error',
+          verifiedVia: 'gateway'
+        });
+      });
+    });
+  }
+
+  /**
+   * Fetch current user profile and analytics_token (with short-429 retry + Gateway fallback)
    */
   async getCurrentUser(userToken, options = {}) {
-    const maxAttempts = Math.max(1, Number(options.maxAttempts || 3));
+    const maxAttempts = Math.max(1, Number(options.maxAttempts || 2));
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
@@ -94,16 +280,24 @@ class DiscordClient {
 
         return {
           success: true,
-          data: response.data
+          data: response.data,
+          verifiedVia: 'rest'
         };
       } catch (error) {
         const status = error.response ? error.response.status : null;
         const data = error.response ? error.response.data : null;
         const retrySec = status === 429 ? this._parseRetryAfterSeconds(error.response) : null;
 
-        if (status === 429 && attempt < maxAttempts && retrySec !== null && retrySec <= 15) {
-          await new Promise((r) => setTimeout(r, Math.ceil(retrySec * 1000) + 600));
+        if (status === 429 && attempt < maxAttempts && retrySec !== null && retrySec <= 8) {
+          await new Promise((r) => setTimeout(r, Math.ceil(retrySec * 1000) + 500));
           continue;
+        }
+
+        if (status === 429 && options.allowGatewayFallback !== false) {
+          const gwRes = await this.verifyTokenViaGateway(userToken, options);
+          if ((gwRes.success && gwRes.data) || gwRes.status === 401) {
+            return gwRes;
+          }
         }
 
         let message = error.message;
@@ -120,6 +314,7 @@ class DiscordClient {
           success: false,
           status,
           retryAfter: retrySec,
+          isCloudflareIpLimit: status === 429 && this._isCloudflareRateLimit(data),
           message,
           data
         };

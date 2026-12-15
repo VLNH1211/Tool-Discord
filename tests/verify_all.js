@@ -864,6 +864,90 @@ async function testHttpRoutesInMemoryServer() {
 
     discordClient.getCurrentUser = mockQaGetCurrentUser;
 
+    // 5d-bis. Real getCurrentUser() Gateway READY fallback on Render Cloudflare 429 & 4004 rejection
+    const origAxiosGet = axios.get;
+    try {
+      axios.get = async () => {
+        const err = new Error('Request failed with status code 429');
+        err.response = {
+          status: 429,
+          headers: {},
+          data: '<html>Error 1015: You are being rate limited (Cloudflare)</html>',
+        };
+        throw err;
+      };
+
+      const caseARes = await origGetCurrentUser('tok_gw_ok', {
+        timeoutMs: 2500,
+        createWebSocket: () => {
+          const handlers = {};
+          const fakeWs = {
+            readyState: 1,
+            on(ev, fn) { handlers[ev] = fn; },
+            send(raw) {
+              const pkt = JSON.parse(raw);
+              if (pkt.op === 2) {
+                assert.strictEqual(pkt.d?.capabilities, 0, 'Gateway verify IDENTIFY must send capabilities: 0');
+                assert.strictEqual(pkt.d?.token, 'tok_gw_ok');
+                setImmediate(() => {
+                  handlers.message?.(JSON.stringify({
+                    op: 0,
+                    t: 'READY',
+                    d: {
+                      user: { id: '777888999', username: 'gw_verified_user' },
+                      analytics_token: 'ana_gw_123',
+                    },
+                  }));
+                });
+              }
+            },
+            removeAllListeners() {},
+            close() {},
+            terminate() {},
+          };
+          setImmediate(() => {
+            handlers.message?.(JSON.stringify({ op: 10, d: { heartbeat_interval: 41250 } }));
+          });
+          return fakeWs;
+        },
+      });
+      assert.strictEqual(caseARes.success, true, 'Gateway READY fallback must recover from REST 429');
+      assert.strictEqual(caseARes.verifiedVia, 'gateway');
+      assert.strictEqual(caseARes.data?.username, 'gw_verified_user');
+      assert.strictEqual(caseARes.data?.analytics_token, 'ana_gw_123');
+
+      const caseBRes = await origGetCurrentUser('tok_gw_bad', {
+        timeoutMs: 2500,
+        createWebSocket: () => {
+          const handlers = {};
+          const fakeWs = {
+            readyState: 1,
+            on(ev, fn) { handlers[ev] = fn; },
+            send(raw) {
+              const pkt = JSON.parse(raw);
+              if (pkt.op === 2) {
+                setImmediate(() => {
+                  handlers.close?.(4004, 'Authentication failed.');
+                });
+              }
+            },
+            removeAllListeners() {},
+            close() {},
+            terminate() {},
+          };
+          setImmediate(() => {
+            handlers.message?.(JSON.stringify({ op: 10, d: { heartbeat_interval: 41250 } }));
+          });
+          return fakeWs;
+        },
+      });
+      assert.strictEqual(caseBRes.success, false, 'Gateway 4004 fallback must reject invalid token');
+      assert.strictEqual(caseBRes.status, 401);
+      assert.strictEqual(caseBRes.verifiedVia, 'gateway');
+    } finally {
+      axios.get = origAxiosGet;
+    }
+
     // 5e. Gateway stale RESUME prevention, Desktop IDENTIFY properties, lazy connect & 4004 race guard
     const DiscordGatewayManager = require('../services/gateway');
     const fakeSockets = [];

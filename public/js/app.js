@@ -627,12 +627,20 @@ class App {
         }
         this.updateOnboardingBanner();
 
+        const successMsg = data.verifiedVia === 'gateway'
+          ? `✅ Đã lưu Discord @${data.profile.username} qua Discord Gateway (tự động vượt 429 IP Render)!`
+          : `✅ Đã lưu Discord @${data.profile.username} vào tài khoản web của bạn!`;
         if (alertBox) {
           alertBox.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#05ffa1]/10 border-[#05ffa1]/45 text-[#05ffa1] block mb-2';
-          alertBox.textContent = `✅ Đã lưu Discord @${data.profile.username} vào tài khoản web của bạn!`;
+          alertBox.textContent = successMsg;
         }
         if (showToast) {
-          this.showToast(`✅ Đã lưu Token Discord @${data.profile.username} vào tài khoản web!`, 'success');
+          this.showToast(
+            data.verifiedVia === 'gateway'
+              ? successMsg
+              : `✅ Đã lưu Token Discord @${data.profile.username} vào tài khoản web!`,
+            'success'
+          );
         }
 
         setTimeout(() => {
@@ -640,8 +648,13 @@ class App {
         }, 500);
       } else {
         const isRateLimit = res.status === 429 || /rate.?limit/i.test(String(data.message || ''));
+        const retryWait = Number.isFinite(Number(data.retryAfter)) && Number(data.retryAfter) > 0
+          ? `${Math.ceil(Number(data.retryAfter))}s`
+          : 'vài giây';
         const errorMsg = isRateLimit
-          ? 'Máy chủ đang tạm bị Discord giới hạn tốc độ (429), vui lòng đợi vài giây rồi bấm Lưu lại.'
+          ? (data.isCloudflareIpLimit
+              ? `IP dùng chung của Render đang bị Cloudflare/Discord tạm giới hạn tốc độ (429), vui lòng đợi ${retryWait} rồi bấm Lưu lại.`
+              : `Máy chủ đang tạm bị Discord giới hạn tốc độ (429), vui lòng đợi ${retryWait} rồi bấm Lưu lại.`)
           : (data.message || 'Token không hợp lệ hoặc đã hết hạn (Mã 401).');
         if (alertBox) {
           alertBox.className = 'cp-chamfer-sm text-xs p-3 border font-mono bg-[#ff2e63]/12 border-[#ff2e63]/45 text-[#ff84ab] block mb-2';

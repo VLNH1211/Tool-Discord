@@ -255,8 +255,11 @@ app.post('/api/auth/login', async (req, res) => {
 
     const profile = result.data;
     const analyticsToken = profile.analytics_token;
+    const verifiedVia = result.verifiedVia || 'rest';
 
-    if (!analyticsToken) {
+    if (verifiedVia === 'gateway') {
+      taskManager.addLog(`⚡ Discord REST trên IP Render đang tạm giới hạn (429) -> đã xác thực & lưu @${profile.username} qua Discord Gateway thành công!`, 'SUCCESS');
+    } else if (!analyticsToken) {
       taskManager.addLog('Cảnh báo: Discord không trả về analytics_token cho tài khoản này.', 'WARN');
     } else {
       taskManager.addLog(`✅ Đã lưu Discord @${profile.username} vào tài khoản "${req.webUser.username}"!`, 'SUCCESS');
@@ -269,6 +272,7 @@ app.post('/api/auth/login', async (req, res) => {
       success: true,
       profile,
       hasAnalyticsToken: Boolean(analyticsToken),
+      verifiedVia,
       account: savedAccount,
       accounts: accountVault.getAccounts()
     });
@@ -378,11 +382,17 @@ app.post('/api/accounts/add', async (req, res) => {
       return res.status(result.status || 400).json(result);
     }
     const profile = result.data;
+    const verifiedVia = result.verifiedVia || 'rest';
     const savedAccount = await accountVault.addOrUpdateAccount(cleanToken, profile, label || 'Tài khoản phụ', false);
-    taskManager.addLog(`Đã thêm tài khoản Discord phụ @${profile.username} vào tài khoản "${req.webUser.username}".`, 'SUCCESS');
+    if (verifiedVia === 'gateway') {
+      taskManager.addLog(`⚡ Discord REST trên IP Render đang tạm giới hạn (429) -> đã xác thực & lưu @${profile.username} qua Discord Gateway thành công!`, 'SUCCESS');
+    } else {
+      taskManager.addLog(`Đã thêm tài khoản Discord phụ @${profile.username} vào tài khoản "${req.webUser.username}".`, 'SUCCESS');
+    }
     taskManager.broadcastEvent('accounts_update', accountVault.getAccounts());
     res.json({
       success: true,
+      verifiedVia,
       account: savedAccount,
       accounts: accountVault.getAccounts()
     });
@@ -443,14 +453,20 @@ app.post('/api/accounts/switch', async (req, res) => {
     }
 
     const profile = result.data;
+    const verifiedVia = result.verifiedVia || 'rest';
     await accountVault.setTokenHealth(acc.id, 'valid', { error: null, profile });
     taskManager.setUser(effectiveToken, profile.analytics_token, profile);
     const updatedAccounts = accountVault.getAccounts();
     taskManager.broadcastEvent('accounts_update', updatedAccounts);
-    taskManager.addLog(`Đã chuyển đổi sang tài khoản Discord @${profile.username} thành công!`, 'SUCCESS');
+    if (verifiedVia === 'gateway') {
+      taskManager.addLog(`⚡ Discord REST trên IP Render đang tạm giới hạn (429) -> đã xác thực & chuyển sang @${profile.username} qua Discord Gateway thành công!`, 'SUCCESS');
+    } else {
+      taskManager.addLog(`Đã chuyển đổi sang tài khoản Discord @${profile.username} thành công!`, 'SUCCESS');
+    }
 
     res.json({
       success: true,
+      verifiedVia,
       profile,
       accounts: updatedAccounts
     });
