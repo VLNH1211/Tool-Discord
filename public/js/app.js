@@ -2917,7 +2917,12 @@ class App {
       this.renderQuestsSummaryAndGrid();
       this.updateQuestRunnerUI();
 
-      if (forceVnProbe && data.vnDirectSynced) {
+      if (data.fromCache && data.rateLimited) {
+        this.showToast(
+          data.warning || `⏳ IP Render đang tạm giới hạn 429 (còn ~${data.retryAfterSec || '?'}s) — đang hiển thị danh sách Quest đã lưu.`,
+          'warn'
+        );
+      } else if (forceVnProbe && data.vnDirectSynced) {
         this.showToast(`🇻🇳 Đã tự động đồng bộ ${data.counts?.uncompleted ?? 0} nhiệm vụ theo IP Việt Nam!`, 'success');
       } else if (forceVnProbe && this.lastVnProbeState?.status === 'blocked_by_browser') {
         this.showToast('⚠️ Trình duyệt (AdBlock/Tracker Shield) đang chặn kết nối tới discord.com. Tắt khiên chặn cho trang này để lọc tự động!', 'warn');

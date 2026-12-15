@@ -1401,9 +1401,10 @@ class QuestService {
   /**
    * Fetch all quests directly for ANY vault account without switching global activeAccountId.
    */
-  async fetchQuestsForAccount(accountId = null) {
+  async fetchQuestsForAccount(accountId = null, options = {}) {
     const account = this._resolveVaultAccount(accountId);
     const runner = this.runners.get(account.id);
+    const maxWaitMs = Math.max(0, Number(options.maxWaitMs || 0));
 
     try {
       await this._ensureLatestBuildNumber();
@@ -1412,7 +1413,7 @@ class QuestService {
         this.getDesktopHeaders(account.token, account.id),
         null,
         `[@${account.username}] Fetch Quests`,
-        { accountId: account.id, maxAttempts: 3 }
+        { accountId: account.id, maxAttempts: 3, maxWaitMs }
       );
 
       if (!res) throw new Error('Quá trình tải bị hủy.');
@@ -1486,6 +1487,57 @@ class QuestService {
       const status = error.response?.status || null;
       const msg = error.response?.data?.message || error.message;
       await this._handleUnauthorizedAccount(account, status, msg);
+
+      if (status === 429) {
+        const retryAfterSec =
+          error.retryAfterSec ||
+          Math.max(1, Math.ceil((this._parseRateLimitError(error, 1).waitMs || 30000) / 1000));
+        const cached = this.questCatalogCache.get(account.id);
+        if (Array.isArray(cached) && cached.length > 0) {
+          return {
+            success: true,
+            fromCache: true,
+            rateLimited: true,
+            retryAfterSec,
+            warning: `IP dùng chung của Render đang tạm bị Discord giới hạn 429 (~${retryAfterSec}s). Đang hiển thị danh sách Quest đã lưu gần nhất.`,
+            account: {
+              id: account.id,
+              userId: account.userId,
+              username: account.username,
+              global_name: account.global_name,
+              label: account.label || account.username,
+              tokenStatus: account.tokenStatus || 'valid',
+            },
+            quests: cached,
+            counts: this._computeCounts(cached),
+            syncedCount: this.syncedQuestsByAccount.get(account.id)?.size || 0,
+            hiddenOutOfRegionTotal: 0,
+            hiddenOutOfRegionUncompleted: 0,
+            regionConfig: this.getRegionConfig(account.id),
+            clientBuildNumber: this.currentBuildNumber,
+            questAccessSuspendedUntil: null,
+            questEnrollmentBlockedUntil: null,
+            runnerStatus: this.getRunnerStatus(account.id),
+          };
+        }
+
+        return {
+          success: false,
+          status: 429,
+          retryAfterSec,
+          isGlobalRateLimit: Boolean(error.isGlobalRateLimit),
+          message: `IP dùng chung của Render đang bị Discord tạm khóa REST (429 Global IP) trong ~${retryAfterSec}s (${Math.max(1, Math.ceil(retryAfterSec / 60))} phút). Token @${account.username} vẫn còn hạn 🟢 — hãy đợi hết thời gian chờ rồi bấm "Quét lại", hoặc chạy trên máy tính bằng Chay_Tool_May_Tinh.bat để không dùng chung IP Render.`,
+          quests: [],
+          counts: { uncompleted: 0, claimable: 0, claimed: 0, expired: 0, activeTotal: 0, total: 0 },
+          syncedCount: this.syncedQuestsByAccount.get(account.id)?.size || 0,
+          hiddenOutOfRegionTotal: 0,
+          hiddenOutOfRegionUncompleted: 0,
+          regionConfig: this.getRegionConfig(account.id),
+          clientBuildNumber: this.currentBuildNumber,
+          questAccessSuspendedUntil: null,
+          questEnrollmentBlockedUntil: null,
+        };
+      }
 
       return {
         success: false,
@@ -2152,6 +2204,7 @@ class QuestService {
 
   async _requestWithRateLimit(method, url, body, headers, signal, label, options = {}) {
     const maxAttempts = Math.max(1, Number(options.maxAttempts || 6));
+    const maxWaitMs = Math.max(0, Number(options.maxWaitMs || 0));
     const accountId = options.accountId || null;
     const useMobileProfile = Boolean(options.useMobileProfile);
     const onWaiting = typeof options.onWaiting === 'function' ? options.onWaiting : null;
@@ -2164,10 +2217,24 @@ class QuestService {
       const now = Date.now();
       const shouldPreferRelay =
         this.preferBrowserRelay || bucket.globalCooldownUntil > now || bucket.browserRelayPreferredUntil > now;
+      const willTryRelayFirst = shouldPreferRelay && accountId && this._canUseBrowserRelay();
+
+      if (!willTryRelayFirst && maxWaitMs > 0 && bucket.globalCooldownUntil > now && (bucket.globalCooldownUntil - now) > maxWaitMs) {
+        const remainingSec = Math.max(1, Math.ceil((bucket.globalCooldownUntil - now) / 1000));
+        const cooldownErr = new Error(`Discord Global IP rate limit cooldown (${remainingSec}s remaining)`);
+        cooldownErr.response = {
+          status: 429,
+          data: { message: cooldownErr.message, global: true, retry_after: remainingSec },
+          headers: {},
+        };
+        cooldownErr.retryAfterSec = remainingSec;
+        cooldownErr.isGlobalRateLimit = true;
+        throw cooldownErr;
+      }
 
       let directRelayAttempted = false;
       try {
-        if (shouldPreferRelay && accountId && this._canUseBrowserRelay()) {
+        if (willTryRelayFirst) {
           directRelayAttempted = true;
           const relayFirst = await this._tryBrowserRelay({
             method: upperMethod,
@@ -2241,6 +2308,16 @@ class QuestService {
           }
         }
 
+        if (maxWaitMs > 0 && rl.waitMs > maxWaitMs) {
+          activeErr.retryAfterSec = Math.max(1, Math.ceil(rl.waitMs / 1000));
+          activeErr.isGlobalRateLimit = Boolean(rl.isGlobal);
+          this.log(
+            `⏳ ${label} gặp rate-limit 429${rl.isGlobal ? ' (Global IP)' : ''} cần đợi ${activeErr.retryAfterSec}s -> trả kết quả ngay thay vì treo màn hình.`,
+            'WARN'
+          );
+          throw activeErr;
+        }
+
         if (attempt < maxAttempts) {
           const waitSecStr = (rl.waitMs / 1000).toFixed(1);
           this.log(
@@ -2257,6 +2334,8 @@ class QuestService {
           continue;
         }
 
+        activeErr.retryAfterSec = Math.max(1, Math.ceil(rl.waitMs / 1000));
+        activeErr.isGlobalRateLimit = Boolean(rl.isGlobal);
         throw activeErr;
       }
     }

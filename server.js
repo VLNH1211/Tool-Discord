@@ -854,7 +854,7 @@ app.get('/api/games', (req, res) => {
 app.get('/api/quests', async (req, res) => {
   try {
     const accountId = req.query.accountId ? String(req.query.accountId).trim() : null;
-    const result = await req.ctx.questService.fetchQuestsForAccount(accountId);
+    const result = await req.ctx.questService.fetchQuestsForAccount(accountId, { maxWaitMs: 12000 });
     if (result.status === 401) {
       req.ctx.taskManager.broadcastEvent('accounts_update', req.ctx.accountVault.getAccounts());
     }
@@ -952,7 +952,7 @@ app.post('/api/quests/region', async (req, res) => {
       await req.ctx.questService.setRegionMode(regionMode);
     }
     if (accountId) {
-      const refreshed = await req.ctx.questService.fetchQuestsForAccount(accountId);
+      const refreshed = await req.ctx.questService.fetchQuestsForAccount(accountId, { maxWaitMs: 12000 });
       return res.json(refreshed);
     }
     res.json({ success: true, regionConfig: req.ctx.questService.getRegionConfig() });
@@ -966,7 +966,7 @@ app.post('/api/quests/region/exclude', async (req, res) => {
     const { accountId, questId, exclude } = req.body || {};
     const updateRes = await req.ctx.questService.toggleExcludeQuestRegion(questId, exclude !== false);
     if (accountId) {
-      const refreshed = await req.ctx.questService.fetchQuestsForAccount(accountId);
+      const refreshed = await req.ctx.questService.fetchQuestsForAccount(accountId, { maxWaitMs: 12000 });
       return res.json({ ...refreshed, regionConfig: updateRes.regionConfig });
     }
     res.json(updateRes);

@@ -631,6 +631,70 @@ async function testQuestAutopilotVnFilterSafetyAndWebhooks() {
     else process.env.RENDER = prevRenderEnv;
   }
 
+  // Verify interactive HTTP quest fetch fast-fails (or serves cache) on 300s Global 429 without blocking Render HTTP
+  let fastFailHttpGets = 0;
+  const fastFailAcc = {
+    id: 'acc_fast',
+    userId: '1003',
+    username: 'fast_user',
+    token: 'tok_fast',
+    tokenStatus: 'valid',
+  };
+  const vaultFast = {
+    getAccounts: () => [fastFailAcc],
+    getAccount: (id) => (id === 'acc_fast' ? fastFailAcc : null),
+    getAccountById: (id) => (id === 'acc_fast' ? fastFailAcc : null),
+    getActiveAccount: () => fastFailAcc,
+  };
+  const qsFast = new QuestService({
+    webUserId: 'u_fast',
+    storage: mockStorage,
+    accountVault: vaultFast,
+    httpClient: {
+      async get(url) {
+        if (!String(url).includes('/quests/@me')) return { status: 200, data: '' };
+        fastFailHttpGets++;
+        const err = new Error('Too Many Requests');
+        err.response = {
+          status: 429,
+          headers: { 'retry-after': '300', 'x-ratelimit-global': 'true' },
+          data: { message: 'You are being rate limited.', global: true, retry_after: 300 },
+        };
+        throw err;
+      },
+      async post() { return { status: 200, data: {} }; },
+    },
+  });
+  const tStartFast1 = Date.now();
+  const fastRes1 = await qsFast.fetchQuestsForAccount('acc_fast', { maxWaitMs: 12000 });
+  const elapsedFast1 = Date.now() - tStartFast1;
+  assert(elapsedFast1 < 1500, `Interactive 300s 429 fetch must fast-fail in <1.5s, took ${elapsedFast1}ms`);
+  assert.strictEqual(fastRes1.success, false);
+  assert.strictEqual(fastRes1.status, 429);
+  assert.strictEqual(fastRes1.isGlobalRateLimit, true);
+  assert(fastRes1.retryAfterSec >= 290, `Expected retryAfterSec >= 290, got ${fastRes1.retryAfterSec}`);
+  assert.strictEqual(fastFailHttpGets, 1);
+
+  const tStartFast2 = Date.now();
+  const fastRes2 = await qsFast.fetchQuestsForAccount('acc_fast', { maxWaitMs: 12000 });
+  const elapsedFast2 = Date.now() - tStartFast2;
+  assert(elapsedFast2 < 500, `Second immediate fetch during cooldown must fast-fail in <0.5s, took ${elapsedFast2}ms`);
+  assert.strictEqual(fastRes2.status, 429);
+  assert.strictEqual(fastFailHttpGets, 1, 'Second fetch during globalCooldownUntil must not hit http.get again');
+
+  const cachedSample = sampleQuests
+    .slice(0, 1)
+    .map((rq) => qsFast.normalizeQuest(rq, new Set(), null))
+    .filter(Boolean);
+  assert.strictEqual(cachedSample.length, 1);
+  qsFast.questCatalogCache.set('acc_fast', cachedSample);
+  const fastCachedRes = await qsFast.fetchQuestsForAccount('acc_fast', { maxWaitMs: 12000 });
+  assert.strictEqual(fastCachedRes.success, true, 'Cooldown fetch with cached catalog should return cached quests');
+  assert.strictEqual(fastCachedRes.fromCache, true);
+  assert.strictEqual(fastCachedRes.rateLimited, true);
+  assert.strictEqual(fastCachedRes.quests.length, cachedSample.length);
+  qsFast.destroy();
+
   qsRetryOk.destroy();
   qsNoRelay.destroy();
   qs.destroy();
