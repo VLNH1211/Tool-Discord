@@ -951,7 +951,7 @@ async function testHttpRoutesInMemoryServer() {
             send(raw) {
               const pkt = JSON.parse(raw);
               if (pkt.op === 2) {
-                assert.strictEqual(pkt.d?.capabilities, 0, 'Gateway verify IDENTIFY must send capabilities: 0');
+                assert.strictEqual(pkt.d?.capabilities, 30717, 'Gateway verify IDENTIFY must send capabilities: 30717');
                 assert.strictEqual(pkt.d?.token, 'tok_gw_ok');
                 setImmediate(() => {
                   handlers.message?.(JSON.stringify({
@@ -1007,7 +1007,36 @@ async function testHttpRoutesInMemoryServer() {
       });
       assert.strictEqual(caseBRes.success, false, 'Gateway 4004 fallback must reject invalid token');
       assert.strictEqual(caseBRes.status, 401);
+      assert.strictEqual(caseBRes.authErrorSource, 'gateway_4004');
       assert.strictEqual(caseBRes.verifiedVia, 'gateway');
+
+      const caseCRes = await origGetCurrentUser('tok_gw_op9', {
+        timeoutMs: 2500,
+        createWebSocket: () => {
+          const handlers = {};
+          const fakeWs = {
+            readyState: 1,
+            on(ev, fn) { handlers[ev] = fn; },
+            send(raw) {
+              const pkt = JSON.parse(raw);
+              if (pkt.op === 2) {
+                setImmediate(() => {
+                  handlers.message?.(JSON.stringify({ op: 9, d: false }));
+                });
+              }
+            },
+            removeAllListeners() {},
+            close() {},
+            terminate() {},
+          };
+          setImmediate(() => {
+            handlers.message?.(JSON.stringify({ op: 10, d: { heartbeat_interval: 41250 } }));
+          });
+          return fakeWs;
+        },
+      });
+      assert.strictEqual(caseCRes.success, false, 'Transient Gateway op:9 must not pretend to succeed');
+      assert.strictEqual(caseCRes.status, 429, 'Transient Gateway op:9 must preserve 429 status (never false 401)');
     } finally {
       axios.get = origAxiosGet;
     }

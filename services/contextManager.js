@@ -198,8 +198,9 @@ class UserContext {
             return true;
           }
           const isExpired = res.status === 401;
+          const sourceTag = res.authErrorSource ? ` • ${res.authErrorSource}` : '';
           await this.accountVault.setTokenHealth(activeAcc.id, isExpired ? 'expired' : 'error', {
-            error: isExpired ? 'Token đã hết hạn hoặc bị đổi mật khẩu (401).' : (res.message || 'Không kiểm tra được token')
+            error: isExpired ? `Token đã hết hạn hoặc bị đổi mật khẩu (401${sourceTag}).` : (res.message || 'Không kiểm tra được token')
           });
           if (isExpired) {
             this.taskManager.setUser(null, null, null);
@@ -207,7 +208,7 @@ class UserContext {
           }
           this.taskManager.broadcastEvent('accounts_update', this.accountVault.getAccounts());
           this.taskManager.addLog(
-            `⚠️ Token Discord đã lưu (@${activeAcc.username}) ${isExpired ? 'đã hết hạn/đổi mật khẩu (401)' : `lỗi kết nối (${res.message || res.status})`}. Vui lòng dán Token mới.`,
+            `⚠️ Token Discord đã lưu (@${activeAcc.username}) ${isExpired ? `đã hết hạn/đổi mật khẩu (401${sourceTag})` : `lỗi kết nối (${res.message || res.status})`}. Vui lòng dán Token mới.`,
             isExpired ? 'ERROR' : 'WARN'
           );
           return false;

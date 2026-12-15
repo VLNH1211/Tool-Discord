@@ -249,7 +249,7 @@ class DiscordGatewayManager {
       op: 2,
       d: {
         token: this.token,
-        capabilities: 0,
+        capabilities: 30717,
         properties: props,
         compress: false,
         client_state: {

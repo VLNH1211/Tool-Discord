@@ -102,6 +102,7 @@ class DiscordClient {
       return Promise.resolve({
         success: false,
         status: 401,
+        authErrorSource: 'empty_token',
         message: 'Invalid Discord Token or token has expired.',
         verifiedVia: 'gateway'
       });
@@ -188,7 +189,7 @@ class DiscordClient {
             op: 2,
             d: {
               token: cleanToken,
-              capabilities: 0,
+              capabilities: 30717,
               properties: this.getSuperProperties(),
               compress: false,
               client_state: {
@@ -229,8 +230,8 @@ class DiscordClient {
         } else if (op === 9) {
           finish({
             success: false,
-            status: 401,
-            message: 'Invalid Discord Token or token has expired.',
+            status: null,
+            message: 'Gateway INVALID_SESSION (op:9)',
             verifiedVia: 'gateway'
           });
         }
@@ -241,6 +242,7 @@ class DiscordClient {
           finish({
             success: false,
             status: 401,
+            authErrorSource: 'gateway_4004',
             message: 'Invalid Discord Token or token has expired.',
             verifiedVia: 'gateway'
           });
@@ -313,6 +315,7 @@ class DiscordClient {
         return {
           success: false,
           status,
+          authErrorSource: status === 401 ? 'rest_401' : null,
           retryAfter: retrySec,
           isCloudflareIpLimit: status === 429 && this._isCloudflareRateLimit(data),
           message,
