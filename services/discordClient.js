@@ -24,7 +24,7 @@ const DEFAULT_SUPER_PROPERTIES = {
   browser_user_agent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/1.0.9253 Chrome/148.0.7778.280 Electron/42.7.1 Safari/537.36',
   browser_version: '42.7.1',
   os_sdk_version: '26200',
-  client_build_number: 688956,
+  client_build_number: 695694,
   native_build_number: 88414,
   client_event_source: null,
   client_app_state: 'focused',
@@ -34,20 +34,114 @@ const DEFAULT_SUPER_PROPERTIES = {
 };
 
 const SUPER_PROPERTIES_B64 = Buffer.from(JSON.stringify(DEFAULT_SUPER_PROPERTIES)).toString('base64');
+const DISCORD_SESSION_COOKIE_NAMES = new Set([
+  '__dcfduid',
+  '__sdcfduid',
+  '_cfuvid',
+  '__cfruid',
+  'cf_clearance'
+]);
+const COOKIE_SYNC_TTL_MS = 6 * 60 * 60 * 1000;
 
 class DiscordClient {
   constructor() {
+    this.currentBuildNumber = DEFAULT_SUPER_PROPERTIES.client_build_number;
     this.superPropertiesB64 = SUPER_PROPERTIES_B64;
     this.userAgent = DEFAULT_SUPER_PROPERTIES.browser_user_agent;
     this.scienceSequence = 0;
+    this.cookies = new Map();
+    this._cookieSyncPromise = null;
+    this._lastCookieSyncAt = 0;
   }
 
   getSuperProperties(overrides = {}) {
     return {
       ...DEFAULT_SUPER_PROPERTIES,
       system_locale: 'vi',
+      client_build_number: this.currentBuildNumber || DEFAULT_SUPER_PROPERTIES.client_build_number,
       ...overrides
     };
+  }
+
+  getSuperPropertiesB64(overrides = {}) {
+    if (!overrides || Object.keys(overrides).length === 0) {
+      return this.superPropertiesB64;
+    }
+    return Buffer.from(JSON.stringify(this.getSuperProperties(overrides))).toString('base64');
+  }
+
+  setClientBuildNumber(buildNumber) {
+    const parsed = parseInt(buildNumber, 10);
+    if (!Number.isFinite(parsed) || parsed < 600000) return this.currentBuildNumber;
+    this.currentBuildNumber = parsed;
+    this.superPropertiesB64 = Buffer.from(JSON.stringify(this.getSuperProperties())).toString('base64');
+    return this.currentBuildNumber;
+  }
+
+  captureCookiesFromHeaders(headers = {}) {
+    if (!headers || typeof headers !== 'object') return 0;
+    let rawSetCookie = null;
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === 'set-cookie') {
+        rawSetCookie = headers[key];
+        break;
+      }
+    }
+    if (!rawSetCookie) return 0;
+    const list = Array.isArray(rawSetCookie) ? rawSetCookie : [rawSetCookie];
+    let captured = 0;
+    for (const item of list) {
+      const firstPart = String(item || '').split(';')[0].trim();
+      const eqIdx = firstPart.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const name = firstPart.slice(0, eqIdx).trim();
+      const value = firstPart.slice(eqIdx + 1).trim();
+      if (DISCORD_SESSION_COOKIE_NAMES.has(name) && value) {
+        this.cookies.set(name, value);
+        captured++;
+      }
+    }
+    return captured;
+  }
+
+  getCookieHeader() {
+    if (this.cookies.size === 0) return '';
+    const pairs = [];
+    for (const [k, v] of this.cookies.entries()) {
+      pairs.push(`${k}=${v}`);
+    }
+    pairs.push('locale=vi');
+    return pairs.join('; ');
+  }
+
+  async ensureSessionCookies({ force = false } = {}) {
+    if (!force && this.cookies.size >= 2 && Date.now() - this._lastCookieSyncAt < COOKIE_SYNC_TTL_MS) {
+      return this.getCookieHeader();
+    }
+    if (this._cookieSyncPromise) {
+      return this._cookieSyncPromise;
+    }
+
+    this._cookieSyncPromise = (async () => {
+      try {
+        const res = await axios.get('https://discord.com/login', {
+          timeout: 4500,
+          headers: {
+            'User-Agent': this.userAgent,
+            'Accept-Language': 'vi,en-US;q=0.9,en;q=0.8'
+          }
+        });
+        this.captureCookiesFromHeaders(res?.headers);
+      } catch (_) {
+        // Silent fallback on offline or timeout
+      } finally {
+        this._lastCookieSyncAt = Date.now();
+        this._cookieSyncPromise = null;
+      }
+      return this.getCookieHeader();
+    })();
+
+    return this._cookieSyncPromise;
   }
 
   _cleanToken(userToken) {
@@ -62,18 +156,28 @@ class DiscordClient {
     return typeof data === 'string' && /1015|cloudflare|rate limited/i.test(data);
   }
 
-  getHeaders(userToken) {
+  getHeaders(userToken, extraHeaders = {}) {
     const cleanToken = this._cleanToken(userToken);
-    return {
+    const cookieHeader = this.getCookieHeader();
+    const headers = {
       'Authorization': cleanToken,
       'Content-Type': 'application/json',
       'User-Agent': this.userAgent,
-      'X-Super-Properties': this.superPropertiesB64,
+      'X-Super-Properties': this.getSuperPropertiesB64(),
       'X-Discord-Locale': 'vi',
       'X-Discord-Timezone': 'Asia/Saigon',
+      'Accept-Language': 'vi,en-US;q=0.9,en;q=0.8',
+      'X-Debug-Options': 'bugReporterEnabled',
       'Origin': 'https://discord.com',
       'Referer': 'https://discord.com/channels/@me',
       'Accept': '*/*'
+    };
+    if (cookieHeader) {
+      headers['Cookie'] = cookieHeader;
+    }
+    return {
+      ...headers,
+      ...(extraHeaders || {})
     };
   }
 
@@ -279,6 +383,7 @@ class DiscordClient {
           headers: this.getHeaders(userToken),
           timeout: 10000
         });
+        this.captureCookiesFromHeaders(response?.headers);
 
         return {
           success: true,

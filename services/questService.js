@@ -1,9 +1,10 @@
 const axios = require('axios');
 const crypto = require('crypto');
 const DiscordGatewayManager = require('./gateway');
+const discordClient = require('./discordClient');
 
 const DISCORD_API_BASE = 'https://discord.com/api/v9';
-const DEFAULT_DESKTOP_BUILD_NUMBER = 688956;
+const DEFAULT_DESKTOP_BUILD_NUMBER = discordClient.currentBuildNumber || 695694;
 const BUILD_REFRESH_TTL_MS = 6 * 60 * 60 * 1000;
 
 function createRateLimitBucket() {
@@ -19,25 +20,8 @@ function createRateLimitBucket() {
 // Shared outbound-IP rate-limit state for all contexts/accounts hitting live Discord from this host process
 const SHARED_LIVE_IP_BUCKET = createRateLimitBucket();
 
-// Desktop Electron Client Profile (required by Discord for /quests/@me, /heartbeat, /enroll, /claim-reward)
-const DESKTOP_SUPER_PROPERTIES = {
-  os: 'Windows',
-  browser: 'Discord Client',
-  release_channel: 'stable',
-  client_version: '1.0.9228',
-  os_version: '10.0.26100',
-  os_sdk_version: '26100',
-  os_arch: 'x64',
-  app_arch: 'x64',
-  system_locale: 'vi',
-  has_client_mods: false,
-  browser_user_agent:
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/1.0.9228 Chrome/138.0.7204.251 Electron/37.6.0 Safari/537.36',
-  browser_version: '37.6.0',
-  client_build_number: DEFAULT_DESKTOP_BUILD_NUMBER,
-  native_build_number: 72186,
-  client_event_source: null,
-};
+// Desktop Electron Client Profile unified with discordClient (prevents mid-session identity mismatch)
+const DESKTOP_SUPER_PROPERTIES = discordClient.getSuperProperties();
 
 // Mobile iOS Client Profile (used strictly for WATCH_VIDEO_ON_MOBILE /video-progress calls)
 const MOBILE_SUPER_PROPERTIES = {
@@ -516,22 +500,19 @@ class QuestService {
     return entry;
   }
 
-  buildDesktopSuperProperties(accountId = null) {
-    const ids = this._getAccountClientIds(accountId);
-    return {
-      ...DESKTOP_SUPER_PROPERTIES,
-      client_build_number: this.currentBuildNumber || DEFAULT_DESKTOP_BUILD_NUMBER,
-      client_launch_id: ids.clientLaunchId,
-      client_heartbeat_session_id: ids.heartbeatSessionId,
-    };
+  buildDesktopSuperProperties(_accountId = null) {
+    return discordClient.getSuperProperties({
+      client_build_number: this.currentBuildNumber || discordClient.currentBuildNumber || DEFAULT_DESKTOP_BUILD_NUMBER,
+    });
   }
 
   getDesktopHeaders(token, accountId = null) {
     const propsB64 = Buffer.from(JSON.stringify(this.buildDesktopSuperProperties(accountId))).toString('base64');
-    return {
+    const cookieHeader = discordClient.getCookieHeader();
+    const headers = {
       Authorization: this._cleanToken(token),
       'Content-Type': 'application/json',
-      'User-Agent': DESKTOP_SUPER_PROPERTIES.browser_user_agent,
+      'User-Agent': discordClient.userAgent,
       'X-Super-Properties': propsB64,
       'X-Discord-Locale': 'vi',
       'X-Discord-Timezone': 'Asia/Saigon',
@@ -541,6 +522,10 @@ class QuestService {
       Referer: 'https://discord.com/quest-home',
       Accept: '*/*',
     };
+    if (cookieHeader) {
+      headers.Cookie = cookieHeader;
+    }
+    return headers;
   }
 
   getMobileHeaders(token) {
@@ -575,8 +560,9 @@ class QuestService {
       try {
         const loginRes = await this.http.get('https://discord.com/login', {
           timeout: 4500,
-          headers: { 'User-Agent': DESKTOP_SUPER_PROPERTIES.browser_user_agent },
+          headers: { 'User-Agent': discordClient.userAgent },
         });
+        discordClient.captureCookiesFromHeaders(loginRes?.headers);
         const html = typeof loginRes.data === 'string' ? loginRes.data : '';
         const scripts = [...html.matchAll(/src="(\/assets\/[^"]+\.js)"/g)].map((m) => m[1]);
         if (scripts.length === 0) return this.currentBuildNumber;
@@ -590,7 +576,7 @@ class QuestService {
           try {
             const jsRes = await this.http.get(`https://discord.com${assetPath}`, {
               timeout: 4500,
-              headers: { 'User-Agent': DESKTOP_SUPER_PROPERTIES.browser_user_agent },
+              headers: { 'User-Agent': discordClient.userAgent },
             });
             const jsText = typeof jsRes.data === 'string' ? jsRes.data : '';
             const m =
@@ -603,6 +589,7 @@ class QuestService {
                   this.log(`🔄 Đã tự đồng bộ Discord client_build_number mới nhất: #${parsed}`, 'INFO');
                 }
                 this.currentBuildNumber = parsed;
+                discordClient.setClientBuildNumber(parsed);
                 return parsed;
               }
             }

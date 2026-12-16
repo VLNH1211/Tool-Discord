@@ -1447,6 +1447,7 @@ async function start() {
   await storage.init();
   await authService.bootstrapAdminFromEnv();
   await detectables.init();
+  discordClient.ensureSessionCookies().catch(() => {});
   await contextManager.restoreBackgroundContextsOnBoot();
 
   app.listen(PORT, '0.0.0.0', () => {

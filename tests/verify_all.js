@@ -723,6 +723,42 @@ async function testQuestAutopilotVnFilterSafetyAndWebhooks() {
   assert.strictEqual(fastCachedRes.quests.length, cachedSample.length);
   qsFast.destroy();
 
+  // Verify unified Desktop client fingerprint & Discord session cookies between discordClient and QuestService
+  const dcUnified = require('../services/discordClient');
+  const prevBuildNum = dcUnified.currentBuildNumber;
+  const prevCookies = new Map(dcUnified.cookies);
+  try {
+    dcUnified.cookies.clear();
+    dcUnified.setClientBuildNumber(695694);
+    qs.currentBuildNumber = 695694;
+    const captured = dcUnified.captureCookiesFromHeaders({
+      'set-cookie': [
+        '__dcfduid=abc123; Path=/; HttpOnly; Secure',
+        '__sdcfduid=def456; Path=/; HttpOnly; Secure',
+        'unrelated=ignoreme; Path=/',
+      ],
+    });
+    assert.strictEqual(captured, 2, 'Must capture __dcfduid and __sdcfduid cookies only');
+
+    const dcHdrs = dcUnified.getHeaders('tok_unified');
+    const qsHdrs = qs.getDesktopHeaders('tok_unified', 'acc_ok');
+    assert.strictEqual(dcHdrs['User-Agent'], qsHdrs['User-Agent'], 'User-Agent must match between discordClient and QuestService');
+    assert.strictEqual(dcHdrs.Cookie, '__dcfduid=abc123; __sdcfduid=def456; locale=vi');
+    assert.strictEqual(qsHdrs.Cookie, dcHdrs.Cookie, 'QuestService must send the exact same Discord session cookies');
+
+    const dcProps = JSON.parse(Buffer.from(dcHdrs['X-Super-Properties'], 'base64').toString('utf8'));
+    const qsProps = JSON.parse(Buffer.from(qsHdrs['X-Super-Properties'], 'base64').toString('utf8'));
+    assert.strictEqual(dcProps.client_version, qsProps.client_version);
+    assert.strictEqual(dcProps.browser_version, qsProps.browser_version);
+    assert.strictEqual(dcProps.native_build_number, qsProps.native_build_number);
+    assert.strictEqual(dcProps.client_build_number, 695694);
+    assert.strictEqual(qsProps.client_build_number, 695694);
+    assert.strictEqual(dcProps.client_launch_id, qsProps.client_launch_id, 'client_launch_id must remain unified across REST calls');
+  } finally {
+    dcUnified.cookies = prevCookies;
+    dcUnified.setClientBuildNumber(prevBuildNum);
+  }
+
   qsRetryOk.destroy();
   qsNoRelay.destroy();
   qs.destroy();
