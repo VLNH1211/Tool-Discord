@@ -1,3 +1,12 @@
+---
+title: SAMURAI Mission Control
+emoji: ⚔️
+colorFrom: red
+colorTo: gray
+sdk: docker
+app_port: 7860
+---
+
 # 🚀 Discord Account Mission Control Suite & Activity Automator
 
 Bộ công cụ toàn diện quản lý tài khoản Discord và tự động hóa các huy hiệu hoạt động (**Discord Activity Badges**), hỗ trợ chạy **Local** hoặc triển khai **Cloud/VPS 24/7**.

@@ -112,6 +112,34 @@ async function testDomParityAndUiFormatting() {
   assert.strictEqual(formatMock._formatQuestProgressText({ taskType: 'ACHIEVEMENT_IN_GAME' }, 2, 5), '2 / 5 mục tiêu');
   assert.strictEqual(formatMock._formatQuestProgressText({ taskType: 'WATCH_VIDEO' }, 15, 30), '00:15 / 00:30');
 
+  // Verify Hugging Face Spaces Docker packaging & iframe-safe session cookie configuration
+  const dockerfile = fs.readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8');
+  const dockerignore = fs.readFileSync(path.join(ROOT, '.dockerignore'), 'utf8');
+  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  assert(dockerfile.includes('node:22-bookworm-slim'), 'Dockerfile must use glibc bookworm-slim image');
+  assert(dockerfile.includes('USER 1000'), 'Dockerfile must run as UID 1000 for Hugging Face Spaces');
+  assert(dockerfile.includes('PORT=7860') && dockerfile.includes('EXPOSE 7860'), 'Dockerfile must expose port 7860');
+  assert(dockerfile.includes('npm install') && !dockerfile.includes('npm ci'), 'Dockerfile must use npm install (package-lock.json is gitignored)');
+  assert(dockerignore.includes('node_modules') && dockerignore.includes('data'), '.dockerignore must exclude node_modules and data');
+  assert(readme.startsWith('---') && readme.includes('sdk: docker') && readme.includes('app_port: 7860'), 'README.md must declare HF Spaces Docker YAML frontmatter on port 7860');
+
+  const authService = require('../services/authService');
+  const prevSpaceId = process.env.SPACE_ID;
+  try {
+    process.env.SPACE_ID = 'u/s';
+    let capturedCookie = null;
+    authService.setSessionCookie(
+      { secure: false, headers: { 'x-forwarded-proto': 'https' } },
+      { cookie: (name, val, opts) => { capturedCookie = { name, val, opts }; } },
+      'tok_hf_123'
+    );
+    assert.strictEqual(capturedCookie?.opts?.sameSite, 'none', 'HF Spaces HTTPS cookie must use SameSite=None');
+    assert.strictEqual(capturedCookie?.opts?.secure, true, 'HF Spaces HTTPS cookie must set Secure=true');
+  } finally {
+    if (prevSpaceId === undefined) delete process.env.SPACE_ID;
+    else process.env.SPACE_ID = prevSpaceId;
+  }
+
   logPass('DOM ID parity, v5.2 elements & Achievement progress formatting');
 }
 

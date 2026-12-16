@@ -55,7 +55,7 @@ app.get('/ping', (req, res) => {
 });
 
 function isCloudHosting() {
-  return Boolean(process.env.RENDER || process.env.CLOUD_SAFE_MODE === 'true');
+  return Boolean(process.env.RENDER || process.env.SPACE_ID || process.env.CLOUD_SAFE_MODE === 'true');
 }
 
 app.get('/api/auth/web/config', async (req, res) => {
@@ -1449,7 +1449,7 @@ async function start() {
   await detectables.init();
   await contextManager.restoreBackgroundContextsOnBoot();
 
-  app.listen(PORT, () => {
+  app.listen(PORT, '0.0.0.0', () => {
     console.log(`\n================================================================`);
     console.log(`[SAMURAI SUITE v6.0 CYBERPUNK] Multi-User Dashboard: http://localhost:${PORT}`);
     console.log(`[STORAGE ENGINE] Mode: ${storage.mode.toUpperCase()}`);

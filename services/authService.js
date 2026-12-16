@@ -97,25 +97,28 @@ class AuthService {
     return null;
   }
 
-  setSessionCookie(req, res, token) {
-    const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
-    res.cookie(COOKIE_NAME, token, {
+  _sessionCookieOptions(req, includeMaxAge = true) {
+    const isHttps = req.secure || req.headers?.['x-forwarded-proto'] === 'https';
+    const isHfSpace = Boolean(process.env.SPACE_ID);
+    const sameSite = isHttps && isHfSpace ? 'none' : 'lax';
+    const opts = {
       httpOnly: true,
-      sameSite: 'lax',
+      sameSite,
       secure: Boolean(isHttps),
-      maxAge: SESSION_TTL_MS,
       path: '/'
-    });
+    };
+    if (includeMaxAge) {
+      opts.maxAge = SESSION_TTL_MS;
+    }
+    return opts;
+  }
+
+  setSessionCookie(req, res, token) {
+    res.cookie(COOKIE_NAME, token, this._sessionCookieOptions(req, true));
   }
 
   clearSessionCookie(req, res) {
-    const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
-    res.clearCookie(COOKIE_NAME, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: Boolean(isHttps),
-      path: '/'
-    });
+    res.clearCookie(COOKIE_NAME, this._sessionCookieOptions(req, false));
   }
 
   async resolveAuthenticatedUser(req) {
